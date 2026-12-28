@@ -9,3 +9,7 @@ kept/
 harness.db*
 report.html
 local.toml
+
+# The built site
+site/
+.cache/
