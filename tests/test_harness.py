@@ -1,0 +1,230 @@
+import contextlib
+import gzip
+import hashlib
+import io
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+from harness import clean, cli, data, db, report
+from harness.stats import mean_interval, share_interval
+from harness.benchmark import Problem, Benchmark
+
+# A pipeline that counts the reads, and a judge that wants to see enough of them
+PIPELINE = """#!/bin/sh
+mkdir -p "$2"; n=$(($(zcat "$1" | wc -l) / 4)); echo $n > "$2/count.txt"; head -c 1000 /dev/zero > "$2/big.bin"
+[ "$n" != 77 ]
+"""
+JUDGE = """import sys
+n, least = int(open(sys.argv[1] + "/count.txt").read()), int(sys.argv[3])
+with open(sys.argv[2], "w") as f:
+    print("item", "outcome", "detail", sep="\\t", file=f)
+    print("a", "right", "", sep="\\t", file=f)
+    print("b", "right" if n >= least else "wrong", f"{n} reads", sep="\\t", file=f)
+    print("assessed", "measure", "yes" if n > 30 else "no: too few", sep="\\t", file=f)
+"""
+BENCHMARK = """title = "Toy"
+read_pairs = [20, 100, 5000, "all"]
+[vars]
+py = "%s"
+[pipeline.toy]
+command = "sh {benchmark}/code/pipe.sh {r1} {out}"
+judge = "{py} {benchmark}/judge.py {kept} {judged} {least}"
+keep = ["count.txt"]
+version = "cat {benchmark}/version"
+sweep = {least = [50, 150]}
+"""
+
+
+def fastq(n):
+    return "".join(f"@r{i}\nACGT\n+\nIIII\n" for i in range(n)).encode()
+
+
+class Toy(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.dir = os.path.join(t.name, "benchmark")
+        self.web = os.path.join(t.name, "web")
+        os.makedirs(self.dir + "/code"), os.makedirs(self.dir + "/mine"), os.makedirs(self.web)
+        handler = partial(type("Quiet", (SimpleHTTPRequestHandler,), {"log_message": lambda *a: None}), directory=self.web)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close), self.addCleanup(server.shutdown)
+        rows = ["id\tset\tbatch\tr1\tr1_md5\tr2"]
+        for name, n in [("s1", 200), ("s2", 300), ("bad", 77)]:
+            content = gzip.compress(fastq(n))
+            for r in "12":
+                self.write(f"{name}_{r}.fastq.gz", content, self.web)
+            url = f"http://127.0.0.1:{server.server_port}/{name}"
+            rows.append(f"{name}\tdevelopment\t1\t{url}_1.fastq.gz\t{hashlib.md5(content).hexdigest()}\t{url}_2.fastq.gz")
+        for r in "12":
+            self.write(f"mine/own_{r}.fastq.gz", gzip.compress(fastq(400)))
+        rows.append("own\theld-out\t2\tmine/own_1.fastq.gz\t\tmine/own_2.fastq.gz")
+        self.write("samples.tsv", "\n".join(rows) + "\n")
+        self.write("benchmark.toml", BENCHMARK % sys.executable)
+        self.write("code/pipe.sh", PIPELINE), self.write("judge.py", JUDGE), self.write("version", "1")
+
+    def write(self, name, content, folder=None):
+        with open(os.path.join(folder or self.dir, name), "wb" if isinstance(content, bytes) else "w") as f:
+            f.write(content)
+
+    def harness(self, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            try:
+                cli.main(["-C", self.dir, *args])
+            except SystemExit as e:
+                return e.code, out.getvalue()
+
+    def jobs(self, **k):
+        return db.load(db.connect(self.dir + "/harness.db"), **k)
+
+    def test_run(self):
+        code, out = self.harness("run")
+        self.assertEqual(code, 1, out)  # the pipeline fails on 77 reads
+        jobs = self.jobs()
+        # s1 and s2 at three levels, bad at two, each with two settings; 5000 is more than any has
+        self.assertEqual(len(jobs), 2 * (3 + 3 + 2))
+        self.assertEqual({(j["sample"], j["pairs"]) for j in jobs if j["status"] == "failed"}, {("bad", None)})
+        self.assertNotIn("own", {j["sample"] for j in jobs})
+        self.assertIn("exit 1", next(j["error"] for j in jobs if j["status"] == "failed"))
+        # Only what's asked for is kept, and the reads are gone
+        folder = next(j["folder"] for j in jobs if j["sample"] == "s1")
+        self.assertEqual(os.listdir(f"{self.dir}/kept/{folder}"), ["count.txt"])
+        self.assertFalse(os.path.exists(f"{self.dir}/runs/{folder}/reads"))
+        # Again: only the failed ones
+        self.assertIn(" 2 to run", self.harness("run")[1])
+
+    def test_only_new_versions_run_again(self):
+        self.harness("run", "-s", "s1")
+        self.assertIn(" 0 to run", self.harness("run", "-s", "s1", "-n", "100")[1])
+        self.write("version", "2")
+        self.assertIn(" 2 to run", self.harness("run", "-s", "s1", "-n", "100")[1])
+        self.assertEqual(self.harness("report")[0], 0)
+        with open(self.dir + "/report.html") as f:
+            self.assertIn("version 1, then 2", f.read())
+
+    def test_judge_again(self):
+        self.harness("run", "-s", "s1", "-n", "all")
+        self.write("judge.py", JUDGE.replace('"b", "right"', '"c", "right"'))
+        self.assertEqual(self.harness("judge", "-s", "s1", "-n", "all")[0], 0)
+        self.assertEqual({tuple(j["answers"]) for j in self.jobs()}, {("a", "c")})
+
+    def test_dilution_is_serial_and_paired(self):
+        benchmark = Benchmark(self.dir)
+        self.harness("fetch", "-s", "s2")
+        files = [data.file_of(benchmark, "s2", c) for c in ("r1", "r2")]
+        names = {}
+        for pairs in (50, 150):
+            new, n = data.dilute(files, pairs, f"{self.dir}/d{pairs}", 1, "s2")
+            reads = [data.opened(f).read().split(b"\n")[::4] for f in new]
+            self.assertEqual(*reads)
+            self.assertEqual(n, len(reads[0]) - 1)
+            self.assertLess(abs(n - pairs), 40)
+            names[pairs] = set(reads[0])
+        self.assertLess(names[50], names[150])
+        self.assertIsNone(data.dilute(files, 301, self.dir + "/x", 1, "s2"))
+
+    def test_checksum(self):
+        self.write("s1_1.fastq.gz", gzip.compress(fastq(9)), self.web)
+        code, out = self.harness("fetch", "-s", "s1")
+        self.assertEqual(code, 1)
+        self.assertIn("checksum", out)
+        self.assertFalse(os.path.exists(f"{self.dir}/data/s1/s1_1.fastq.gz"))
+
+    def test_clean(self):
+        self.harness("run", "-n", "100", "-n", "all")
+        benchmark = Benchmark(self.dir)
+        groups = {g: paths for g, _, _, _, paths in clean.plan(benchmark)}
+        samples = lambda paths: {os.path.basename(p).split("-")[0] for p in paths}
+        self.assertIn("s2", samples(groups["runs"]))
+        self.assertIn("bad", samples(groups["look"]))
+        self.assertEqual(groups["data"], [])  # 20 and 5000 pairs haven't been run
+        self.assertEqual(len(groups["only"]), 3 + 2)  # r2 has no checksum; and the user's own
+        # A note is what lets go of a run to look into
+        self.write("notes.tsv", "bad\tBroken on purpose\n")
+        self.assertIn("bad", samples({g: p for g, _, _, _, p in clean.plan(benchmark)}["runs"]))
+        # Nothing goes without an answer, and never the user's own files
+        self.assertIn("Nothing deleted", self.harness("clean")[1])
+        self.assertIn("Deleted", self.harness("clean", "--delete", "runs", "--delete", "needed")[1])
+        self.assertTrue(os.path.exists(self.dir + "/mine/own_1.fastq.gz"))
+        for path in (self.dir + "/mine/own_1.fastq.gz", self.dir + "/runs/../samples.tsv", self.dir + "/runs"):
+            with self.assertRaises(Problem):
+                clean.delete(benchmark, [path])
+        # The results are still there
+        self.assertEqual(self.harness("report")[0], 0)
+        self.assertEqual(self.harness("judge", "-n", "100", "-s", "s1")[0], 0)
+
+    def test_levels_of_one_pipeline(self):
+        self.write("benchmark.toml", BENCHMARK % sys.executable + "read_pairs = [20]\n")
+        self.assertEqual({j.pairs for j in Benchmark(self.dir).jobs()}, {20})
+
+    def test_report_of_several_settings(self):
+        single = """[pipeline.other]
+command = "sh {study}/code/pipe.sh {r1} {out}"
+judge = "{py} {study}/judge.py {kept} {judged} 50"
+keep = ["count.txt"]
+version = "echo 1"
+"""
+        single = single.replace("{study}", "{benchmark}") if "{benchmark}" in BENCHMARK else single
+        self.write("benchmark.toml", BENCHMARK % sys.executable + single)
+        self.harness("run", "-s", "s1")
+        self.assertEqual(self.harness("report")[0], 0)
+        with open(self.dir + "/report.html") as f:
+            page = f.read()
+        self.assertIn("Other settings: toy", page)
+        self.assertNotIn("Do they agree", page)  # there is only one other pipeline
+
+    def test_held_out(self):
+        self.harness("run", "--held-out", "-n", "all")
+        self.assertEqual(self.jobs(), [])
+        self.assertEqual({j["sample"] for j in self.jobs(held_out=True)}, {"own"})
+        self.assertIn("no results", self.harness("report")[1])
+
+    def test_mistakes(self):
+        for old, new, message in [("keep =", "kep =", "unknown setting kep"), ("{least}\"", "{most}\"", "{most}"),
+                                  ("version =", "# version =", "needs a source")]:
+            self.write("benchmark.toml", (BENCHMARK % sys.executable).replace(old, new))
+            self.assertIn(message, str(self.harness("run", "-s", "s1")))
+
+    def test_git_version(self):
+        repo = self.dir + "/code"
+        git = lambda *a: subprocess.run(["git", "-C", repo, "-c", "user.name=x", "-c", "user.email=x@example.com", *a], check=True, capture_output=True)
+        git("init"), git("add", "."), git("commit", "-m", "x")
+        self.write("benchmark.toml", (BENCHMARK % sys.executable).replace('version = "cat {benchmark}/version"', 'source = "{benchmark}/code"'))
+        version = lambda: (lambda s: s.version(s.pipelines["toy"]))(Benchmark(self.dir))
+        first = version()
+        self.assertNotIn("+", first)
+        self.write("code/new.txt", "1")
+        second = version()
+        self.write("code/new.txt", "2")
+        self.assertEqual(len({first, second, version()}), 3)
+
+
+class Stats(unittest.TestCase):
+    def test_clopper_pearson(self):  # against R's binom.test
+        for k, n, low, high in [(9, 10, 0.5550, 0.9975), (0, 10, 0, 0.3085), (10, 10, 0.6915, 1), (15, 23, 0.4273, 0.8362)]:
+            got = share_interval(k, n)
+            self.assertAlmostEqual(got[0], low, 3)
+            self.assertAlmostEqual(got[1], high, 3)
+
+    def test_mean(self):
+        self.assertIsNone(mean_interval([1, 0, 1, 1]))
+        self.assertIsNone(mean_interval([0] * 10))
+        low, high = mean_interval([0, 1] * 10)
+        self.assertTrue(0.2 < low < 0.35 and 0.65 < high < 0.8)
+
+    def test_not_assessed_counts_as_nothing_found(self):
+        job = lambda n, **m: {"status": "done", "answers": {"a": ("right", "")}, "measures": m}
+        s = report.summarize([job(1), job(2, assessed="no: too few")])
+        self.assertEqual((s["found"], s["clean"], s["assessed"], s["n"]), (0.5, 1, 1, 2))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,36 @@
+title = "Tiling amplicons: two pipelines, from many reads to few"
+
+# Read pairs to cut each sample down to: a dilution series. "all" uses every read.
+read_pairs = [3_000, 10_000, 30_000, 100_000, 300_000]
+
+[vars]
+scheme = "artic-sars-cov-2/400/v4.0.0"
+workflows = "~/code/fleur-workflows"   # github.com/fleur-cwl/workflows
+amplicon_nf = "~/code/amplicon-nf"     # github.com/artic-network/amplicon-nf
+fleur_options = ""                     # such as --container-engine apptainer, in local.toml
+nextflow_profile = "docker"
+
+[pipeline.fleur-workflow]
+source = "{workflows}/tiling-amplicons"
+command = "fleur run {fleur_options} --no-progress -w {work} --outdir {out} {workflows}/tiling-amplicons/tiling-amplicons.cwl --samples {samplesheet} --scheme {scheme}"
+samplesheet = {id = "{id}", r1 = "{r1}", r2 = "{r2}"}
+keep = ["summary.tsv", "variants.tsv", "{id}.fasta"]
+judge = "python3 judge.py {kept}/{id}.fasta answers/{id}.fasta answers/reference.fasta {judged}"
+
+[pipeline.amplicon-nf]
+source = "{amplicon_nf}"
+command = "mkdir -p store && nextflow run {amplicon_nf} -profile {nextflow_profile} -work-dir {work} --input {samplesheet} --outdir {out} --store_dir store --skip_dehosting --skip_pathoplexus_template"
+samplesheet = {sample = "{id}", platform = "illumina", scheme_name = "{scheme}", fastq_directory = "", fastq_1 = "{r1}", fastq_2 = "{r2}"}
+keep = ["*_qc_results.tsv", "{id}/{id}.consensus.fasta"]
+judge = "python3 judge.py {kept}/{id}/{id}.consensus.fasta answers/{id}.fasta answers/reference.fasta {judged}"
+
+# Does asking for a larger share of the reads get rid of false mixed positions?
+# (Real ones aren't among the known answers, so this doesn't show if it loses any.)
+[pipeline.fleur-min-frequency]
+source = "{workflows}/tiling-amplicons"
+read_pairs = [100_000]
+sweep = {min_frequency = [0.2, 0.25, 0.3, 0.4]}
+command = "fleur run {fleur_options} --no-progress -w {work} --outdir {out} {workflows}/tiling-amplicons/tiling-amplicons.cwl --samples {samplesheet} --scheme {scheme} --min_frequency {min_frequency}"
+samplesheet = {id = "{id}", r1 = "{r1}", r2 = "{r2}"}
+keep = ["summary.tsv", "variants.tsv", "{id}.fasta"]
+judge = "python3 judge.py {kept}/{id}.fasta answers/{id}.fasta answers/reference.fasta {judged}"

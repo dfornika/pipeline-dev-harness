@@ -1,0 +1,7 @@
+ERR7367158	25336: the other base is on reverse reads only, so it's an artefact of the sequencing. Neither pipeline checks for that.
+ERR7367919	25336: the other base is on reverse reads only, so it's an artefact of the sequencing. Neither pipeline checks for that.
+ERR7377422	25324 and 25336: the other base is on reverse reads only, so it's an artefact of the sequencing. Neither pipeline checks for that.
+ERR7384309	25324: the other base is on reverse reads only, so it's an artefact of the sequencing. Neither pipeline checks for that.
+ERR7384309	9331: on both strands, so probably a real mixture, that the published genome doesn't show.
+ERR7372622	2104: on both strands, so probably a real mixture, that the published genome doesn't show.
+ERR7375698	7400, 16699 and 22299: on both strands, so probably a real mixture, that the published genome doesn't show.

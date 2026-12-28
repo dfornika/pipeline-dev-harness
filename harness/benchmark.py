@@ -1,0 +1,169 @@
+"""A benchmark: benchmark.toml, the samples, and the jobs to run."""
+import csv
+import hashlib
+import itertools
+import json
+import os
+import re
+import subprocess
+import tomllib
+from dataclasses import dataclass, field
+
+
+class Problem(Exception):
+    """Something the user has to put right."""
+
+
+@dataclass
+class Pipeline:
+    name: str
+    command: str
+    judge: str
+    samplesheet: dict = field(default_factory=dict)
+    keep: list = field(default_factory=list)
+    source: str = None
+    version: str = None
+    settings: dict = field(default_factory=dict)
+    sweep: dict = field(default_factory=dict)
+    read_pairs: list = None  # instead of the benchmark's
+
+
+@dataclass(frozen=True)
+class Job:
+    pipeline: str
+    version: str
+    sample: str
+    pairs: int | None      # read pairs to cut the sample down to; None = all
+    settings: str          # JSON of the pipeline's settings, sorted
+
+    @property
+    def id(self):
+        text = json.dumps([self.pipeline, self.version, self.sample, self.pairs, self.settings])
+        return hashlib.sha256(text.encode()).hexdigest()[:12]
+
+    @property
+    def folder(self):
+        level = "all" if self.pairs is None else str(self.pairs)
+        return os.path.join(self.pipeline, f"{self.sample}-{level}-{self.id}")
+
+
+def merge(a, b):
+    """`a` with the settings of `b` over it."""
+    out = dict(a)
+    for k, v in b.items():
+        out[k] = merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
+def fill(text, values):
+    """`text` with each {name} filled in."""
+    def value(m):
+        if m.group(1) not in values:
+            raise Problem(f"{{{m.group(1)}}} in the settings isn't known. Known: {', '.join(sorted(values))}")
+        return str(values[m.group(1)])
+    return re.sub(r"\{(\w+)\}", value, text)
+
+
+class Benchmark:
+    def __init__(self, folder):
+        self.folder = os.path.abspath(folder)
+        path = self.path("benchmark.toml")
+        if not os.path.exists(path):
+            raise Problem(f"There is no benchmark.toml in {self.folder}")
+        settings = {}
+        for name in ("benchmark.toml", "local.toml"):  # local.toml: this computer's, not in git
+            if os.path.exists(self.path(name)):
+                with open(self.path(name), "rb") as f:
+                    try:
+                        settings = merge(settings, tomllib.load(f))
+                    except tomllib.TOMLDecodeError as e:
+                        raise Problem(f"{name}: {e}")
+        self.title = settings.get("title", os.path.basename(self.folder))
+        self.vars = {k: os.path.expanduser(str(v)) for k, v in settings.get("vars", {}).items()}
+        self.vars["benchmark"] = self.folder
+        self.env = {k: os.path.expandvars(os.path.expanduser(str(v))) for k, v in settings.get("env", {}).items()}
+        self.files = settings.get("files", ["r1", "r2"])
+        self.levels = settings.get("read_pairs", ["all"])
+        self.seed = settings.get("seed", 1)
+        self.samples = self.read_samples(settings.get("samples", "samples.tsv"))
+        self.pipelines = {}
+        for name, p in settings.get("pipeline", {}).items():
+            unknown = set(p) - set(Pipeline.__dataclass_fields__)
+            missing = {"command", "judge"} - set(p)
+            if unknown or missing:
+                raise Problem(f"pipeline.{name}: " + "; ".join(
+                    [f"unknown setting {u}" for u in sorted(unknown)] + [f"{m} is missing" for m in sorted(missing)]))
+            self.pipelines[name] = Pipeline(name=name, **p)
+        if not self.pipelines:
+            raise Problem("benchmark.toml has no [pipeline.NAME]")
+        self._versions = {}
+
+    def path(self, *parts):
+        return os.path.join(self.folder, *parts)
+
+    def read_samples(self, name):
+        with open(self.path(name), newline="") as f:
+            rows = list(csv.DictReader(f, delimiter="\t"))
+        ids = [r.get("id") for r in rows]
+        for i in ids:
+            if not i or not re.fullmatch(r"[\w.-]+", i):
+                raise Problem(f"{name}: every sample needs an id of letters, digits, '.', '_' and '-', not {i!r}")
+        if len(set(ids)) < len(ids):
+            raise Problem(f"{name}: sample ids must be unique")
+        for r in rows:
+            r["set"] = r.get("set") or "development"
+            if r["set"] not in ("development", "held-out"):
+                raise Problem(f"{name}: the set of {r['id']} must be development or held-out, not {r['set']}")
+        return {r["id"]: r for r in rows}
+
+    def version(self, pipeline):
+        """What tells one version of the pipeline from another."""
+        if pipeline.name not in self._versions:
+            if pipeline.version:
+                p = subprocess.run(fill(pipeline.version, self.vars), shell=True, capture_output=True, text=True,
+                                   env={**os.environ, **self.env})
+                if p.returncode or not p.stdout.strip():
+                    raise Problem(f"pipeline.{pipeline.name}: its version command failed: {p.stderr.strip()}")
+                v = "+".join(p.stdout.split())
+            elif pipeline.source:
+                v = git_version(fill(pipeline.source, self.vars))
+            else:
+                raise Problem(f"pipeline.{pipeline.name} needs a source (its folder in a git repository) or a version (a command)")
+            self._versions[pipeline.name] = v
+        return self._versions[pipeline.name]
+
+    def jobs(self, samples=None, pipelines=None, levels=None, held_out=False):
+        """Every job that the benchmark asks for."""
+        for wanted, known, what in [(samples, self.samples, "sample"), (pipelines, self.pipelines, "pipeline")]:
+            for w in wanted or []:
+                if w not in known:
+                    raise Problem(f"There is no {what} {w}. There are: {', '.join(known)}")
+        found = []
+        for s in self.samples.values():
+            if (samples and s["id"] not in samples) or (s["set"] == "held-out") != held_out:
+                continue
+            for p in self.pipelines.values():
+                if pipelines and p.name not in pipelines:
+                    continue
+                names = list(p.sweep)
+                for level in levels or [None if x == "all" else int(x) for x in p.read_pairs or self.levels]:
+                    for values in itertools.product(*p.sweep.values()):
+                        settings = {**p.settings, **dict(zip(names, values))}
+                        found.append(Job(p.name, self.version(p), s["id"], level, json.dumps(settings, sort_keys=True)))
+        return list(dict.fromkeys(found))
+
+
+def git_version(folder):
+    """The git hash of a folder's contents, with a hash of any changes not committed."""
+    def git(*args):
+        p = subprocess.run(["git", "-C", folder, *args], capture_output=True)
+        if p.returncode:
+            raise Problem(f"{folder} isn't in a git repository, or has no commits: {p.stderr.decode().strip()}")
+        return p.stdout
+    prefix = git("rev-parse", "--show-prefix").decode().strip()
+    version = git("rev-parse", "--short=10", f"HEAD:{prefix}").decode().strip()
+    changes = git("diff", "HEAD", "--", ".")
+    for name in sorted(filter(None, git("ls-files", "--others", "--exclude-standard", "-z", ".").split(b"\0"))):
+        with open(os.path.join(folder.encode(), name), "rb") as f:
+            changes += name + f.read()
+    return version + ("+" + hashlib.sha256(changes).hexdigest()[:6] if changes else "")
