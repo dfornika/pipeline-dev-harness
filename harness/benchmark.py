@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 import tomllib
 from dataclasses import dataclass, field
 
@@ -23,6 +24,7 @@ class Pipeline:
     keep: list = field(default_factory=list)
     source: str = None
     version: str = None
+    ignore: list = field(default_factory=list)  # files that don't make another version
     settings: dict = field(default_factory=dict)
     sweep: dict = field(default_factory=dict)
     read_pairs: list = None  # instead of the benchmark's
@@ -85,6 +87,7 @@ class Benchmark:
         self.files = settings.get("files", ["r1", "r2"])
         self.levels = settings.get("read_pairs", ["all"])
         self.seed = settings.get("seed", 1)
+        self.margin = settings.get("margin", 0.1)
         self.samples = self.read_samples(settings.get("samples", "samples.tsv"))
         self.pipelines = {}
         for name, p in settings.get("pipeline", {}).items():
@@ -126,7 +129,7 @@ class Benchmark:
                     raise Problem(f"pipeline.{pipeline.name}: its version command failed: {p.stderr.strip()}")
                 v = "+".join(p.stdout.split())
             elif pipeline.source:
-                v = git_version(fill(pipeline.source, self.vars))
+                v = git_version(fill(pipeline.source, self.vars), pipeline.ignore)
             else:
                 raise Problem(f"pipeline.{pipeline.name} needs a source (its folder in a git repository) or a version (a command)")
             self._versions[pipeline.name] = v
@@ -153,17 +156,22 @@ class Benchmark:
         return list(dict.fromkeys(found))
 
 
-def git_version(folder):
-    """The git hash of a folder's contents, with a hash of any changes not committed."""
-    def git(*args):
-        p = subprocess.run(["git", "-C", folder, *args], capture_output=True)
-        if p.returncode:
-            raise Problem(f"{folder} isn't in a git repository, or has no commits: {p.stderr.decode().strip()}")
-        return p.stdout
-    prefix = git("rev-parse", "--show-prefix").decode().strip()
-    version = git("rev-parse", "--short=10", f"HEAD:{prefix}").decode().strip()
-    changes = git("diff", "HEAD", "--", ".")
-    for name in sorted(filter(None, git("ls-files", "--others", "--exclude-standard", "-z", ".").split(b"\0"))):
-        with open(os.path.join(folder.encode(), name), "rb") as f:
-            changes += name + f.read()
-    return version + ("+" + hashlib.sha256(changes).hexdigest()[:6] if changes else "")
+def git_version(folder, ignore=()):
+    """The git hash of the folder's contents as they are now, committed or not: so
+    committing a change doesn't make another version of it."""
+    with tempfile.TemporaryDirectory() as t:
+        def git(*args, env=None):
+            p = subprocess.run(["git", "-C", folder, *args], capture_output=True, text=True, env={**os.environ, **(env or {})})
+            if p.returncode:
+                raise Problem(f"{folder} isn't in a git repository, or has no commits: {p.stderr.strip()}")
+            return p.stdout.strip()
+        prefix = git("rev-parse", "--show-prefix")
+        # An index and objects of our own, to leave the repository's alone
+        own = {"GIT_INDEX_FILE": os.path.join(t, "index"), "GIT_OBJECT_DIRECTORY": os.path.join(t, "objects"),
+               "GIT_ALTERNATE_OBJECT_DIRECTORIES": git("rev-parse", "--path-format=absolute", "--git-path", "objects")}
+        os.mkdir(own["GIT_OBJECT_DIRECTORY"])
+        git("read-tree", "HEAD", env=own)
+        git("add", "-A", ".", env=own)
+        if ignore:
+            git("rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", *ignore, env=own)
+        return git("write-tree", *([f"--prefix={prefix}"] if prefix else []), env=own)[:10]

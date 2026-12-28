@@ -31,6 +31,8 @@ answers. From that folder:
 | `harness plan` | What there is to run, and what is done |
 | `harness fetch --batch 1` | Download samples: a batch, some (`--sample`), or all |
 | `harness run --batch 1 -j 3` | Run what hasn't been run yet, three at a time. Downloads samples as needed |
+| `harness change mine "What is new" --expect "What it should do"` | Before running a new version: note in `changes.tsv` what you expect of it. The report shows it beside what came out |
+| `harness next` | How sure the results are, how many samples it takes to be surer, and what to run for that |
 | `harness judge` | Judge the results again, after a change to the judge. Runs no pipelines |
 | `harness report` | Write `report.html` |
 | `harness clean` | See what can be deleted and why, and delete it |
@@ -50,6 +52,8 @@ Nextflow pipeline.
 title = "My pipeline, from many reads to few"
 read_pairs = [10_000, 100_000, "all"]    # a dilution series
 
+margin = 0.1                             # how sure to be: within 10% to each side
+
 [vars]                                   # names of your own, to use as {name} below
 code = "~/code/my-pipeline"
 
@@ -66,9 +70,10 @@ judge = "python3 judge.py {kept} answers/{id}.vcf {judged}"
 | `command` | How to run it on one sample |
 | `judge` | How to compare the results with the known answers |
 | `keep` | Files in `{out}` to keep. Keep them small, and enough to judge again |
-| `source` or `version` | What tells versions apart: a folder in a git repository, changes not committed included, or a command that prints a version |
+| `source` or `version` | What tells versions apart: a folder in a git repository, as it is now, whether committed or not, or a command that prints a version |
 | `settings` | Values to use in `command`, such as `{min_depth = 20}` |
 | `sweep` | The same with several values each. Every combination is run |
+| `ignore` | Files in `source` that don't make another version of the pipeline, such as `["*.md", "test"]` |
 | `read_pairs` | For this pipeline, instead of the ones at the top |
 | `samplesheet` | For pipelines that take one: its columns, such as `{id = "{id}", r1 = "{r1}"}`. Its path is `{samplesheet}` |
 
@@ -135,6 +140,14 @@ until there is a note on its sample.
   of answers found, bootstrap intervals, from 5 samples up.
 - **Reports compare** pipelines on the same reads, and the latest version of a pipeline with the one before.
 
+**Versions and pipelines are compared within samples.** They run on the same reads, so each sample is a block, as in
+Fisher's *The Design of Experiments*: that some samples are harder than others drops out. This tells
+two versions apart with far fewer samples than their separate intervals suggest.
+
+**Intervals get narrower with more samples,** but slowly: half the width takes four times the
+samples. The report shows how they moved as samples were added. Decide how many to run, or on a `margin`,
+beforehand: stopping when the numbers look good makes them look better than they are.
+
 The more settings you try, the more likely it is that one looks best by chance. That
 is what held-out samples are for.
 
@@ -156,6 +169,23 @@ is what held-out samples are for.
 ```bash
 python3 -m unittest
 ```
+
+## Similar tools
+
+Looked up on 2026-12-27, from their documentation rather than from using them:
+
+- [Omnibenchmark](https://docs.omnibenchmark.org/) (University of Zurich) is the closest: benchmarks as a YAML
+  plan of datasets, methods and metrics, run with Snakemake, with parameter sweeps, and only what changed runs again.
+  Each step is a git repository with an entry point.
+- [OpenEBench](https://openebench.bsc.es/) (ELIXIR) and [Open Problems](https://github.com/openproblems-bio/openproblems)
+  are platforms where communities compare methods.
+- [nf-core/variantbenchmarking](https://nf-co.re/variantbenchmarking) and
+  [NCBench](https://github.com/ncbench/ncbench-workflow) compare variant calls with a truth set. A judge
+  script could use the tools that they use.
+
+Those are for comparing finished methods. This is for changing one: few reads to many, a version with the one
+before it, expectations written down first, how sure the numbers are, samples held out, and cleaning up. We
+haven't found a tool with those, which doesn't mean that there is none.
 
 ## Licence
 

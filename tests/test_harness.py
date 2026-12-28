@@ -12,7 +12,7 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 from harness import clean, cli, data, db, report
-from harness.stats import mean_interval, share_interval
+from harness.stats import mean_interval, samples_needed, share_interval, sign_test
 from harness.benchmark import Problem, Benchmark
 
 # A pipeline that counts the reads, and a judge that wants to see enough of them
@@ -104,11 +104,31 @@ class Toy(unittest.TestCase):
     def test_only_new_versions_run_again(self):
         self.harness("run", "-s", "s1")
         self.assertIn(" 0 to run", self.harness("run", "-s", "s1", "-n", "100")[1])
+        out = self.harness("next")[1]
+        self.assertIn("--batch 1", out)
+        self.assertIn("of 1 without errors", out)
         self.write("version", "2")
         self.assertIn(" 2 to run", self.harness("run", "-s", "s1", "-n", "100")[1])
         self.assertEqual(self.harness("report")[0], 0)
         with open(self.dir + "/report.html") as f:
             self.assertIn("version 1, then 2", f.read())
+
+    def test_changes(self):
+        self.harness("run", "-s", "s1", "-n", "all")
+        self.assertIn("run 2 times already", self.harness("change", "toy", "Nothing", "-e", "Nothing")[1])
+        self.assertIn("already", self.harness("change", "toy", "Nothing", "-e", "Nothing")[0])
+        self.write("version", "2")
+        self.assertIn("hasn't been run yet", self.harness("change", "toy", "A <b> thing", "-e", "All better")[1])
+        self.harness("run", "-s", "s1", "-n", "all"), self.harness("report")
+        with open(self.dir + "/report.html") as f:
+            page = f.read()
+        self.assertIn("A &lt;b&gt; thing", page)
+        self.assertIn("(before it was run", page)
+        self.write("version", "3")
+        self.harness("run", "-s", "s1", "-n", "all"), self.harness("report")
+        with open(self.dir + "/report.html") as f:
+            page = f.read()
+        self.assertLess(page.index("version 2, then 3"), page.index("version 1, then 2"))
 
     def test_judge_again(self):
         self.harness("run", "-s", "s1", "-n", "all")
@@ -200,11 +220,29 @@ version = "echo 1"
         self.write("benchmark.toml", (BENCHMARK % sys.executable).replace('version = "cat {benchmark}/version"', 'source = "{benchmark}/code"'))
         version = lambda: (lambda s: s.version(s.pipelines["toy"]))(Benchmark(self.dir))
         first = version()
-        self.assertNotIn("+", first)
+        self.assertEqual(first, git("rev-parse", "HEAD:").stdout.decode()[:10])
         self.write("code/new.txt", "1")
         second = version()
         self.write("code/new.txt", "2")
-        self.assertEqual(len({first, second, version()}), 3)
+        third = version()
+        self.assertEqual(len({first, second, third}), 3)
+        self.assertIn("?? new.txt", git("status", "--short").stdout.decode())  # the repository is left as it was
+        git("add", "."), git("commit", "-m", "y")
+        self.assertEqual(version(), third)  # committing makes no new version
+        os.mkdir(repo + "/sub")
+        self.write("code/sub/x", "1")
+        self.write("benchmark.toml", (BENCHMARK % sys.executable).replace('version = "cat {benchmark}/version"', 'source = "{benchmark}/code/sub"'))
+        sub = version()
+        git("add", "."), git("commit", "-m", "z")
+        self.assertEqual((sub, sub), (version(), git("rev-parse", "HEAD:sub").stdout.decode()[:10]))
+        with open(self.dir + "/benchmark.toml") as f:
+            toml = f.read()
+        self.write("benchmark.toml", toml + 'ignore = ["*.md", "test"]\n')
+        os.makedirs(repo + "/sub/test/data")
+        self.write("code/sub/README.md", "1"), self.write("code/sub/test/data/x", "1")
+        self.assertEqual(version(), sub)
+        self.write("code/sub/x", "2")
+        self.assertNotEqual(version(), sub)
 
 
 class Stats(unittest.TestCase):
@@ -219,6 +257,29 @@ class Stats(unittest.TestCase):
         self.assertIsNone(mean_interval([0] * 10))
         low, high = mean_interval([0, 1] * 10)
         self.assertTrue(0.2 < low < 0.35 and 0.65 < high < 0.8)
+
+    def test_sign_test(self):
+        self.assertAlmostEqual(sign_test(8, 0), 2 / 2**8)
+        self.assertAlmostEqual(sign_test(0, 8), 2 / 2**8)
+        self.assertEqual((sign_test(3, 3), sign_test(0, 0)), (1, 1))
+
+    def test_within_samples(self):
+        job = lambda s, *outcomes: {"sample": s, "pairs": None, "status": "done", "measures": {}, "answers": {str(i): (o, "") for i, o in enumerate(outcomes)}}
+        text = report.within_samples([job(s, "right", "extra") for s in "abcdef"] + [job("g", "right")], [job(s, "right") for s in "abcdef"] + [job("g", "right"), job("h", "wrong")])
+        self.assertIn("0.031", text)  # 6 better, 0 worse, 1 the same; h isn't in both
+
+    def test_samples_needed(self):
+        n = samples_needed(0.8, 0.1)
+        width = lambda n: (lambda i: i[1] - i[0])(share_interval(round(0.8 * n), n))
+        self.assertTrue(55 < n < 85 and width(n) <= 0.2)
+        self.assertGreater(samples_needed(0.8, 0.05), 3 * n)
+        self.assertIsNone(samples_needed(0.5, 0.001))
+
+    def test_growth_is_in_the_order_of_the_list(self):
+        job = lambda s, outcome: {"sample": s, "status": "done", "answers": {"a": (outcome, "")}, "measures": {}}
+        benchmark = type("B", (), {"samples": dict.fromkeys("abcdefg")})
+        g = report.growth(benchmark, [job(s, "right" if s < "f" else "wrong") for s in "gfedcba"])
+        self.assertEqual({n: (s["clean"], s["n"]) for n, s in g.items()}, {5: (5, 5), 7: (5, 7)})
 
     def test_not_assessed_counts_as_nothing_found(self):
         job = lambda n, **m: {"status": "done", "answers": {"a": ("right", "")}, "measures": m}

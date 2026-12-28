@@ -12,6 +12,7 @@ nextflow_profile = "docker"
 
 [pipeline.fleur-workflow]
 source = "{workflows}/tiling-amplicons"
+ignore = ["*.md", "test"]
 command = "fleur run {fleur_options} --no-progress -w {work} --outdir {out} {workflows}/tiling-amplicons/tiling-amplicons.cwl --samples {samplesheet} --scheme {scheme}"
 samplesheet = {id = "{id}", r1 = "{r1}", r2 = "{r2}"}
 keep = ["summary.tsv", "variants.tsv", "{id}.fasta"]
@@ -28,9 +29,22 @@ judge = "python3 judge.py {kept}/{id}/{id}.consensus.fasta answers/{id}.fasta an
 # (Real ones aren't among the known answers, so this doesn't show if it loses any.)
 [pipeline.fleur-min-frequency]
 source = "{workflows}/tiling-amplicons"
+ignore = ["*.md", "test"]
 read_pairs = [100_000]
 sweep = {min_frequency = [0.2, 0.25, 0.3, 0.4]}
 command = "fleur run {fleur_options} --no-progress -w {work} --outdir {out} {workflows}/tiling-amplicons/tiling-amplicons.cwl --samples {samplesheet} --scheme {scheme} --min_frequency {min_frequency}"
 samplesheet = {id = "{id}", r1 = "{r1}", r2 = "{r2}"}
 keep = ["summary.tsv", "variants.tsv", "{id}.fasta"]
+judge = "python3 judge.py {kept}/{id}.fasta answers/{id}.fasta answers/reference.fasta {judged}"
+
+# Does the check for both strands work? With a limit of 10% there are more false mixed
+# positions than with the usual 20%, so more for it to do. 0 turns it off.
+[pipeline.fleur-strand-check]
+source = "{workflows}/tiling-amplicons"
+ignore = ["*.md", "test"]
+read_pairs = [300_000]
+sweep = {min_strand_frequency = [0, 0.05]}
+command = "fleur run {fleur_options} --no-progress -w {work} --outdir {out} {workflows}/tiling-amplicons/tiling-amplicons.cwl --samples {samplesheet} --scheme {scheme} --min_frequency 0.1 --min_strand_frequency {min_strand_frequency}"
+samplesheet = {id = "{id}", r1 = "{r1}", r2 = "{r2}"}
+keep = ["summary.tsv", "variants.tsv", "{id}.fasta", "{id}.vcf.gz"]
 judge = "python3 judge.py {kept}/{id}.fasta answers/{id}.fasta answers/reference.fasta {judged}"

@@ -45,15 +45,26 @@ the second, and leaves 20 to 150 MB of files until `harness clean`.
 
 ## So far
 
-Batches 1 and 2, 10 samples, on 2026-12-27:
+20 samples (batches 1 to 4) with the CWL workflow and 10 with amplicon-nf, on 2026-12-27 and 28. The 10 held-out samples haven't been run.
 
-- **Neither gave a wrong answer for a known variant**, at any level. With few reads they say N instead.
-- With 30,000 read pairs, both found 92% of the variants on average (95% interval 87 to 97%), with 10,000 57%,
-  and with 3,000 neither assessed any sample.
-- **They gave the same answers in 46 of 50 runs.** The other four differ in one mixed position each, 25324 or 25336.
-- Those two are an artefact: the other base is on reverse reads only. It is close to the limit of 20% of
-  the reads, so chance decides whether a pipeline reports it. **Neither checks if a mixed position is on both strands.**
-- The other extra answers are mixed positions too, but on both strands, so probably real.
-- A limit of 30% gets rid of all of them, the ones that are probably real too.
+**The two pipelines** gave the same answers in 46 of 50 runs. Both found 98% of the variants on average with 300,000 read pairs, 92% with 30,000,
+57% with 10,000, and with 3,000 neither assessed any sample. The four runs that differ do so in a mixed position, 25324 or 25336.
+
+**An artefact:** the second base at those positions is on reverse reads only. With a limit of 10% of the reads
+instead of 20%, 25336 is mixed in 15 of 20 samples.
+
+**A check for both strands** in the CWL workflow, in two steps (`changes.tsv`):
+
+1. A mixed position needs both bases on both strands. With a limit of 10% this left 15 of 20 samples without errors,
+   instead of 1, and lost no known variant. With the usual 20% it only matters in 2 of 100 runs. But it also took away three
+   positions that may be real, where two amplicons overlap.
+2. It is only applied between the primers of a single amplicon. Those three are back, and the artefact is still gone,
+   but where a strand has fewer than 20 reads.
+
+The rule was made by looking at these samples, so they can't show how well it does on others.
+
+**What is left** are mixed positions on both strands. ERR7384309 has them across the genome, so it is probably a real mixture. The published
+genomes don't show those, so they count as extra here though they may be right. And one variant (G25273T) that 76% of the reads have is
+mixed for us, below our limit of 80%, but was called by COG-UK.
 
 `notes.tsv` has the details per sample.

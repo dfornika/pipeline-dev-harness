@@ -42,3 +42,27 @@ def mean_interval(values, level=0.95, times=4000):
     means = sorted(math.fsum(rng.choices(values, k=n)) / n for _ in range(times))
     a = (1 - level) / 2
     return means[int(a * times)], means[min(times - 1, int((1 - a) * times))]
+
+
+def samples_needed(share, margin, most=5000):
+    """How many samples it takes for the interval of a share to be no wider than
+    `margin` to each side on average, if the share stays as it is. None if over `most`."""
+    def fits(n):
+        low, high = share_interval(round(share * n), n)
+        return high - low <= 2 * margin
+    low, high = 1, 2
+    while not fits(high):
+        low, high = high, high * 2
+        if high > 2 * most:
+            return None
+    while high - low > 1:
+        middle = (low + high) // 2
+        low, high = (low, middle) if fits(middle) else (middle, high)
+    return high if high <= most else None
+
+
+def sign_test(better, worse):
+    """How often chance alone would give a split at least this uneven, if better and
+    worse were equally likely. Samples that came out the same say nothing about it."""
+    n = better + worse
+    return min(1.0, 2 * binomial_tail(max(better, worse), n, 0.5)) if n else 1.0

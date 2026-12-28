@@ -1,7 +1,22 @@
-ERR7367158	25336: the other base is on reverse reads only, so it's an artefact of the sequencing. Neither pipeline checks for that.
-ERR7367919	25336: the other base is on reverse reads only, so it's an artefact of the sequencing. Neither pipeline checks for that.
-ERR7377422	25324 and 25336: the other base is on reverse reads only, so it's an artefact of the sequencing. Neither pipeline checks for that.
-ERR7384309	25324: the other base is on reverse reads only, so it's an artefact of the sequencing. Neither pipeline checks for that.
-ERR7384309	9331: on both strands, so probably a real mixture, that the published genome doesn't show.
-ERR7372622	2104: on both strands, so probably a real mixture, that the published genome doesn't show.
-ERR7375698	7400, 16699 and 22299: on both strands, so probably a real mixture, that the published genome doesn't show.
+ERR7366704	25334, 25336, 25337: artefact, see ERR7367158.
+ERR7367158	25336: the other base is on reverse reads only, between the primers of one amplicon: an artefact of the sequencing. amplicon-nf doesn't check for that.
+ERR7367919	25336, 25337: artefact, see ERR7367158.
+ERR7368660	25334, 25336, 25337: artefact, see ERR7367158.
+ERR7369456	25334, 25336, 25337: artefact, see ERR7367158.
+ERR7369973	25334, 25336, 25337: artefact, see ERR7367158.
+ERR7371927	25334, 25336, 25337: artefact, see ERR7367158.
+ERR7372542	25334, 25336, 25337: artefact, see ERR7367158.
+ERR7372622	2104, 17884: on both strands, so probably a real mixture, that the published genome doesn't show.
+ERR7373475	25334, 25336, 25337: artefact, see ERR7367158.
+ERR7373475	25831: at a limit of 10% only.
+ERR7375123	25334, 25336, 25337: artefact, see ERR7367158.
+ERR7375698	Poorly amplified. Mixed on both strands, so either real or PCR errors. 25109 is almost only on one strand, but in an overlap.
+ERR7377422	25324, 25336: artefact, see ERR7367158.
+ERR7377744	25334, 25336, 25337: artefact, see ERR7367158.
+ERR7379516	27196: only 17 reads on the reverse strand, too few to tell. Others are at a limit of 10% only.
+ERR7379933	25336: artefact, see ERR7367158.
+ERR7382488	25334, 25336, 25337: artefact, see ERR7367158.
+ERR7382633	25273: 76 to 83% of the reads have T, on both strands. We call that mixed below 80%, and COG-UK called it T.
+ERR7382633	25334, 25336, 25337: artefact, see ERR7367158.
+ERR7384309	25324: artefact, see ERR7367158.
+ERR7384309	The others: a second base in 10 to 21% of the reads at positions across the genome, so probably a real mixture (contamination, or two viruses). 7087 and 24213 are on one strand only, but in overlaps of two amplicons, of which one may not have amplified the second virus.

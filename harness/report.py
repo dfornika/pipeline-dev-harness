@@ -7,8 +7,8 @@ import os
 import statistics
 from datetime import date
 
-from . import db
-from .stats import mean_interval, share_interval
+from . import changes, db
+from .stats import mean_interval, samples_needed, share_interval, sign_test
 
 e = lambda x: html.escape(str(x))
 pct = lambda x: f"{100 * x:.0f}%" if x in (0, 1) or 0.01 <= x <= 0.99 else f"{100 * x:.1f}%"
@@ -78,13 +78,56 @@ def compare(a, b):
     return len(both), [(x, y) for x, y in both if result(x) != result(y)]
 
 
+def within_samples(a, b):
+    """Compare two sets of runs sample by sample. The samples differ from each other much
+    more than two versions do on one sample, and this leaves that out (Fisher's blocking).
+    One row per level, so that each sample counts once in it."""
+    index = {(j["sample"], j["pairs"]): j for j in b}
+    levels = {}
+    for j in a:
+        other = index.get((j["sample"], j["pairs"]))
+        if other and assessed(j) and assessed(other):
+            levels.setdefault(j["pairs"], []).append((j, other))
+    rows = []
+    for level in sorted(levels, key=level_key):
+        pairs = levels[level]
+        change = [len(errors(y)) - len(errors(x)) for x, y in pairs]
+        fewer, more = sum(c < 0 for c in change), sum(c > 0 for c in change)
+        found = [found_share(y) - found_share(x) for x, y in pairs if found_share(x) is not None and found_share(y) is not None]
+        points = lambda x: f"{100 * x:+.1f}"
+        interval = mean_interval(found)
+        gain = "–" if not found else points(sum(found) / len(found)) + (f" ({points(interval[0])} to {points(interval[1])})" if interval else "")
+        p = sign_test(fewer, more)
+        rows.append([level_name(level), len(pairs), fewer, more, len(pairs) - fewer - more, ("&lt;0.001" if p < 0.001 else f"{p:.2g}") if fewer + more else "–", gain])
+    return table(["Read pairs", "Samples", "Fewer errors", "More errors", "As many", "By chance (p)", "Found, points more (95%)"], rows, set(range(7))) if rows else ""
+
+
+def growth(benchmark, jobs, step=5):
+    """The numbers after the first 5 samples, 10, and so on, in the order of samples.tsv:
+    an order that was fixed before there were results."""
+    order = {s: i for i, s in enumerate(benchmark.samples)}
+    jobs = sorted(jobs, key=lambda j: order[j["sample"]])
+    return {n: summarize(jobs[:n]) for n in sorted({*range(step, len(jobs), step), len(jobs)})}
+
+
+def outlook(benchmark, s):
+    """What more samples would do for the share without errors."""
+    if not s["assessed"]:
+        return "none could be assessed"
+    share, (low, high) = s["clean"] / s["assessed"], s["clean_interval"]
+    now, need = f"{s['clean']} of {s['assessed']} without errors ({interval_text((low, high))})", samples_needed(share, benchmark.margin)
+    if high - low <= 2 * benchmark.margin:
+        return f"{now}: within the margin of {pct(benchmark.margin)} to each side"
+    return f"{now}. A margin of {pct(benchmark.margin)} to each side takes " + (f"about {need} samples, if the share stays the same" if need else "thousands of samples")
+
+
 def table(head, rows, numbers=()):
     cell = lambda tag, i, x: f"<{tag}{' class=num' if i in numbers else ''}>{x}</{tag}>"
     return ("<div class=scroll><table><thead><tr>" + "".join(cell("th", i, h) for i, h in enumerate(head)) + "</tr></thead><tbody>"
             + "".join("<tr>" + "".join(cell("td", i, x) for i, x in enumerate(r)) + "</tr>" for r in rows) + "</tbody></table></div>")
 
 
-def chart(series, levels, label):
+def chart(series, levels, label, names=level_name, title="read pairs per sample"):
     """Lines of a share by level. series: [(name, {level: (value, interval, text)})]"""
     w, h, left, right, top, bottom = 720, 300, 48, 16, 12, 44
     x = lambda i: left + (w - left - right) * (i + 0.5) / len(levels)
@@ -94,8 +137,8 @@ def chart(series, levels, label):
         out.append(f'<line class="{"axis" if v == 0 else "grid"}" x1="{left}" x2="{w - right}" y1="{y(v)}" y2="{y(v)}"/>'
                    f'<text class="tick" x="{left - 8}" y="{y(v) + 4}" text-anchor="end">{pct(v)}</text>')
     for i, l in enumerate(levels):
-        out.append(f'<text class="tick" x="{x(i)}" y="{h - bottom + 18}" text-anchor="middle">{level_name(l)}</text>')
-    out.append(f'<text class="tick" x="{(left + w - right) / 2}" y="{h - 6}" text-anchor="middle">read pairs per sample</text>')
+        out.append(f'<text class="tick" x="{x(i)}" y="{h - bottom + 18}" text-anchor="middle">{names(l)}</text>')
+    out.append(f'<text class="tick" x="{(left + w - right) / 2}" y="{h - 6}" text-anchor="middle">{title}</text>')
     for n, (name, points) in enumerate(series):
         # Side by side, so that lines on top of each other can still be told apart
         shift = (n - (len(series) - 1) / 2) * 10
@@ -182,6 +225,21 @@ def write(benchmark, path, held_out=False, say=print):
     parts.append("<h2>The numbers</h2><p>In brackets, 95% intervals: over samples, not over answers. An average gets none with fewer than 5 samples, or if they are all the same.</p>" + table(
         head, rows(main), set(range(1, 10))))
 
+    top = levels[-1]
+    grown = {k: growth(benchmark, [j for j in latest[k] if j["pairs"] == top]) for k in shown if top in numbers[k]}
+    steps = sorted({n for g in grown.values() for n in g})
+    if len(steps) > 1:
+        lines = lambda value, interval, text: [(names[k], {n: (value(s), s[interval], f"first {n} samples, {text(s)}") for n, s in g.items() if value(s) is not None})
+                                               for k, g in grown.items()]
+        draw = lambda series, label: chart(series, steps, label, str, "samples, in the order of samples.tsv")
+        parts.append(f"<h2>How sure is it?</h2><p>What more samples do for the numbers with {level_name(top)} read pairs. As samples come in the intervals get narrower, "
+                     "but ever more slowly: half the width takes about four times the samples.</p>" + legend
+                     + "<h3>Known answers found</h3>" + draw(lines(lambda s: s["found"], "found_interval", lambda s: f"{pct(s['found'])} ({interval_text(s['found_interval'])})"), "Share found, by number of samples")
+                     + "<h3>Samples without errors</h3>" + draw(lines(lambda s: s["clean"] / s["assessed"] if s["assessed"] else None, "clean_interval",
+                                                                    lambda s: f"{s['clean']} of {s['assessed']} ({interval_text(s['clean_interval'])})"), "Share without errors, by number of samples")
+                     + "<ul>" + "".join(f"<li>{e(names[k])}: {e(outlook(benchmark, numbers[k][top]))}.</li>" for k in grown) + "</ul>"
+                     "<p>Decide how many samples to run, or how narrow is narrow enough, beforehand. Stopping when the numbers look good makes them look better than they are.</p>")
+
     def differences(pairs):
         return table(["Sample", "Read pairs", "First", "Second", "Answers that differ"], [
             [e(x["sample"]), level_name(x["pairs"]), outcome_text(x), outcome_text(y), items_text([
@@ -193,7 +251,7 @@ def write(benchmark, path, held_out=False, say=print):
     for a, b in itertools.combinations(main, 2):
         n, differ = compare(latest[a], latest[b])
         if n:
-            text.append(f"<h3>{e(names[a])}, and {e(names[b])}</h3><p>The same answers in {n - len(differ)} of {n} runs of the same reads.</p>"
+            text.append(f"<h3>{e(names[a])}, and {e(names[b])}</h3><p>The same answers in {n - len(differ)} of {n} runs of the same reads. The second, compared with the first within each sample:</p>" + within_samples(latest[a], latest[b])
                         + (differences(differ) if differ else ""))
         if len(text) == 6:
             break
@@ -202,21 +260,25 @@ def write(benchmark, path, held_out=False, say=print):
 
     for p in swept:
         keys = sorted((k for k in latest if k[0] == p), key=lambda k: [(isinstance(v, str), v) for _, v in k[1]])
-        text = "".join(f"<li>{e(names[k])}: the same answers as {e(names[keys[0]])} in {n - len(differ)} of {n} runs</li>"
+        text = "".join(f"<h3>{e(names[k])}, compared with {e(names[keys[0]])}</h3><p>The same answers in {n - len(differ)} of {n} runs.</p>" + within_samples(latest[keys[0]], latest[k])
                        for k in keys[1:] for n, differ in [compare(latest[keys[0]], latest[k])])
-        parts.append(f"<h2>Other settings: {e(p)}</h2>" + table(head, rows(keys), set(range(1, 10))) + f"<ul>{text}</ul>"
+        parts.append(f"<h2>Other settings: {e(p)}</h2>" + table(head, rows(keys), set(range(1, 10))) + text +
                      "<p>The more settings are tried, the likelier it is that one looks best by chance.</p>")
 
-    text = []
+    text, noted = [], {(c["pipeline"], c["version"]): c for c in changes.read(benchmark)}
     for k, versions in everything.items():
-        if len(versions) > 1:
-            old, new = list(versions)[-2:]
+        for old, new in reversed(list(itertools.pairwise(versions))):
             n, differ = compare(versions[old], versions[new])
+            c = noted.get((k[0], new))
+            about = f"<p><strong>Changed:</strong> {e(c['change'])}</p><p><strong>Expected</strong> ({'before it was run' if c['runs_before'] == '0' else 'noted after ' + e(c['runs_before']) + ' runs'}, {e(c['date'])}): {e(c['expected'])}</p>" if c else ""
+            same = {(j["sample"], j["pairs"]) for j in versions[old]} & {(j["sample"], j["pairs"]) for j in versions[new]}
+            total = lambda v, o: sum(x == o for j in versions[v] if (j["sample"], j["pairs"]) in same for x, _ in j["answers"].values())
+            totals = table(["Answers, in the runs that both have", "Before", "After"], [[o.replace("_", " ").capitalize(), total(old, o), total(new, o)] for o in db.OUTCOMES], {1, 2})
             better = sum((len(errors(y)), -(found_share(y) or 0)) < (len(errors(x)), -(found_share(x) or 0)) for x, y in differ)
-            text.append(f"<h3>{e(names[k])}: version {e(old)}, then {e(new)}</h3><p>Of {n} runs of the same reads, {n - len(differ)} came out the same, "
-                        f"{better} better and {len(differ) - better} otherwise different.</p>" + (differences(differ) if differ else ""))
+            text.append(f"<h3>{e(names[k])}: version {e(old)}, then {e(new)}</h3>{about}{totals}<p>Of {n} runs of the same reads, {n - len(differ)} came out the same, "
+                        f"{better} better and {len(differ) - better} otherwise different. Within each sample:</p>" + within_samples(versions[old], versions[new]) + (differences(differ) if differ else ""))
     if text:
-        parts.append("<h2>Since the version before</h2>" + "".join(text))
+        parts.append("<h2>What each change did</h2><p>Each version with the one before it, the latest first.</p>" + "".join(text))
 
     notes = read_notes(benchmark)
     wrong = sorted(((j, names[k]) for k in latest for j in latest[k] if j["status"] == "failed" or (assessed(j) and errors(j))),

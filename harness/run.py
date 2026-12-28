@@ -88,7 +88,7 @@ def last_lines(log, n=3):
 
 
 def now():
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
 def run_job(benchmark, job, running):
