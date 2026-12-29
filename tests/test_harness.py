@@ -2,6 +2,7 @@ import contextlib
 import gzip
 import hashlib
 import io
+import json
 import os
 import subprocess
 import sys
@@ -238,6 +239,43 @@ version = "echo 1"
         self.assertIn("Other settings: toy", page)
         self.assertNotIn("Do they agree", page)  # there is only one other pipeline
 
+    def perturbed(self, changes='perturb = {least = [50, 250], other = [2]}'):
+        self.write("benchmark.toml", (BENCHMARK % sys.executable).replace("{judged} {least}", "{judged} {least} {other}").replace(
+            "sweep = {least = [50, 150]}", "settings = {least = 150, other = 1}\n" + changes))
+
+    def test_one_setting_at_a_time(self):
+        self.perturbed()
+        jobs = Benchmark(self.dir).jobs(["s1"], levels=[100])
+        self.assertEqual([json.loads(j.settings) for j in jobs], [{"least": a, "other": b} for a, b in [(150, 1), (50, 1), (250, 1), (150, 2)]])
+        out = self.harness("run", "-s", "s1", "-s", "s2", "-n", "100", "-n", "all")[1]
+        self.assertIn("toy, defaults, s1", out)
+        self.assertIn("toy, least 50, s1", out)
+        self.assertEqual(self.harness("report")[0], 0)
+        with open(self.dir + "/report.html") as f:
+            page = f.read()
+        self.assertIn("Which settings matter? toy", page)
+        self.assertIn("Changed no answers or measures: other.", page)
+        self.assertNotIn("Other settings", page)
+        benchmark = Benchmark(self.dir)
+        (first, rows), (last, _) = report.sensitivity(benchmark, "toy", report.arms(self.jobs()))
+        self.assertEqual((first, last), ("least", "other"))
+        # With 50, 100 pairs are enough for both samples; with 250, all 200 of s1 no longer are
+        self.assertEqual([(r["value"], r["pairs"], len(r["changes"]), r["better"], r["errors"]) for r in rows],
+                         [(50, 100, 2, 2, -2), (50, None, 0, 0, 0), (250, 100, 0, 0, 0), (250, None, 1, 0, 1)])
+        # A new version is only compared with itself
+        self.write("version", "2")
+        self.harness("run", "-s", "s1", "-n", "all")
+        found = dict(report.sensitivity(benchmark, "toy", report.arms(self.jobs())))
+        self.assertEqual({r["n"] for rows in found.values() for r in rows}, {1})
+        self.assertEqual(self.harness("report")[0], 0)
+        self.assertEqual(self.harness("next")[0], 0)
+
+    def test_one_setting_at_a_time_mistakes(self):
+        for changes, message in [("perturb = {most = [1]}", "usual value"), ("perturb = {least = 5}", "list"),
+                                 ("perturb = {least = [5]}\nsweep = {other = [1]}", "not both")]:
+            self.perturbed(changes)
+            self.assertIn(message, str(self.harness("plan")[0]))
+
     def test_held_out(self):
         self.harness("run", "--held-out", "-n", "all")
         self.assertEqual(self.jobs(), [])
@@ -304,6 +342,15 @@ class Stats(unittest.TestCase):
         job = lambda s, *outcomes: {"sample": s, "pairs": None, "status": "done", "measures": {}, "answers": {str(i): (o, "") for i, o in enumerate(outcomes)}}
         text = report.within_samples([job(s, "right", "extra") for s in "abcdef"] + [job("g", "right")], [job(s, "right") for s in "abcdef"] + [job("g", "right"), job("h", "wrong")])
         self.assertIn("0.031", text)  # 6 better, 0 worse, 1 the same; h isn't in both
+
+    def test_answer_changes(self):
+        job = lambda assessed="yes", **answers: {"status": "done", "measures": {"assessed": assessed}, "answers": {i: (o, "") for i, o in answers.items()}}
+        a = job(a="right", b="no_call", c="wrong", d="extra", e="right")
+        self.assertEqual({i: better for i, _, _, better in report.answer_changes(a, job(a="no_call", b="wrong", c="right", e="right", f="extra"))},
+                         {"a": False, "b": False, "c": True, "d": True, "f": False})
+        # Not assessed: nothing is told, right or wrong
+        self.assertEqual({i: better for i, _, _, better in report.answer_changes(a, job("no: too few", a="right"))},
+                         {"a": False, "c": True, "d": True, "e": False})
 
     def test_samples_needed(self):
         n = samples_needed(0.8, 0.1)

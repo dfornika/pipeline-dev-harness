@@ -27,7 +27,24 @@ class Pipeline:
     ignore: list = field(default_factory=list)  # files that don't make another version
     settings: dict = field(default_factory=dict)
     sweep: dict = field(default_factory=dict)
+    perturb: dict = field(default_factory=dict)  # other values of settings, to try one at a time
     read_pairs: list = None  # instead of the benchmark's
+
+
+    def combinations(self):
+        """The settings of each run on a sample: every combination of the sweep, or the
+        settings as they are and then with one at a time changed."""
+        if self.perturb:
+            return [self.settings] + [{**self.settings, k: v} for k, values in self.perturb.items() for v in values]
+        return [{**self.settings, **dict(zip(self.sweep, values))} for values in itertools.product(*self.sweep.values())]
+
+    def settings_text(self, settings):
+        """The settings of a run; of a pipeline with `perturb`, only what was changed."""
+        if self.perturb:
+            settings = {k: v for k, v in settings.items() if k not in self.settings or v != self.settings[k]}
+            if not settings:
+                return ", defaults"
+        return "".join(f", {k} {v}" for k, v in settings.items())
 
 
 @dataclass(frozen=True)
@@ -97,6 +114,14 @@ class Benchmark:
                 raise Problem(f"pipeline.{name}: " + "; ".join(
                     [f"unknown setting {u}" for u in sorted(unknown)] + [f"{m} is missing" for m in sorted(missing)]))
             self.pipelines[name] = Pipeline(name=name, **p)
+            if p.get("perturb"):
+                if p.get("sweep"):
+                    raise Problem(f"pipeline.{name}: use sweep or perturb, not both")
+                for k, v in p["perturb"].items():
+                    if k not in p.get("settings", {}):
+                        raise Problem(f"pipeline.{name}: perturb has {k}, but settings doesn't have its usual value")
+                    if not isinstance(v, list):
+                        raise Problem(f"pipeline.{name}: perturb needs a list of values for {k}")
         if not self.pipelines:
             raise Problem("benchmark.toml has no [pipeline.NAME]")
         self._versions = {}
@@ -150,10 +175,8 @@ class Benchmark:
             for p in self.pipelines.values():
                 if pipelines and p.name not in pipelines:
                     continue
-                names = list(p.sweep)
                 for level in levels or [None if x == "all" else int(x) for x in p.read_pairs or self.levels]:
-                    for values in itertools.product(*p.sweep.values()):
-                        settings = {**p.settings, **dict(zip(names, values))}
+                    for settings in p.combinations():
                         found.append(Job(p.name, self.version(p), s["id"], level, json.dumps(settings, sort_keys=True)))
         return list(dict.fromkeys(found))
 

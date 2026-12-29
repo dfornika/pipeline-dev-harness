@@ -24,6 +24,7 @@ anything else that runs from a command line. The harness:
 |---|---|
 | Is the new version better than the last one? | It compares versions [on the same samples and reads](methods.md#comparing-versions) |
 | How few reads are enough? | It runs [dilution series](benchmark.md#benchmarktoml) |
+| Which settings matter at all? | It [changes one at a time](benchmark.md#one-setting-at-a-time), and lists them by how much they changed |
 | Which setting works best? | It [sweeps](benchmark.md#benchmarktoml) over the values you list |
 | Which of these pipelines does better? | They are all run and judged the same way |
 | Have I run enough samples? | [`harness next`](commands.md#next) says how sure the results are, and what to run to be surer |

@@ -63,6 +63,23 @@ instead of 20%, 25336 is mixed in 15 of 20 samples.
 
 The rule was made by looking at these samples, so they can't show how well it does on others.
 
+**Which settings matter?** Seven settings of the CWL workflow, each changed one at a time to a lower and a higher value,
+on 5 samples with 30,000 and 100,000 read pairs (`fleur-settings` in `benchmark.toml`, 2026-12-29). These samples have 244 known answers. How many answers changed is for the value and number of reads where it was the most:
+
+| Setting | Usual | Tried | Answers changed | |
+|---|---|---|---|---|
+| `min_depth` | 20 | 10, 40 | 25 | With 40, 25 known variants can't be told any more at 30,000 pairs. With 10, 5 more are found, and no errors came with them here |
+| `primer_distance` | 35 | 15, 70 | 7 | 70 loses reads, and the artefact at 25336 is back in 4 of 5 samples |
+| `fixed_frequency` | 0.8 | 0.7, 0.9 | 1 | One variant each way, both in ERR7382633 |
+| `min_frequency` | 0.2 | 0.1, 0.3 | 1 | Mixed positions of ERR7372622 |
+| `min_strand_frequency` | 0.05 | 0, 0.1 | 1 | Without the check, the artefact is back in ERR7377422 |
+| `depth` | 200 | 100, 400 | 0 | |
+| `min_mapping_quality` | 20 | 10, 30 | 0 | |
+
+`primer_distance` was expected to do next to nothing. It matters through the check for both strands, which needs at least `min_depth`
+reads on each strand: with 70, the forward strand has too few at 25336, so nothing is checked there. A `min_depth` of 40 does the same in ERR7377422.
+Five samples show which settings matter, not which values are best.
+
 **What is left** are mixed positions on both strands. ERR7384309 has them across the genome, so it is probably a real mixture. The published
 genomes don't show those, so they count as extra here though they may be right. And one variant (G25273T) that 76% of the reads have is
 mixed for us, below our limit of 80%, but was called by COG-UK.

@@ -154,7 +154,7 @@ def run(benchmark, jobs, workers, say=print):
         for f in as_completed(futures):
             job, n = futures[f], n + 1
             level = "all reads" if job.pairs is None else f"{job.pairs:,} read pairs"
-            settings = "".join(f", {k} {v}" for k, v in json.loads(job.settings).items())
+            settings = benchmark.pipelines[job.pipeline].settings_text(json.loads(job.settings))
             name = f"[{n}/{len(todo)}] {job.pipeline}{settings}, {job.sample}, {level}"
             try:
                 facts = f.result()

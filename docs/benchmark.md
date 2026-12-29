@@ -39,6 +39,7 @@ judge = "python3 judge.py {kept} answers/{id}.vcf {judged}"
 | `source` or `version` | What tells versions apart: a folder in a git repository, as it is now, whether committed or not, or a command that prints a version |
 | `settings` | Values to use in `command`, such as `{min_depth = 20}` |
 | `sweep` | The same with several values each. Every combination is run |
+| `perturb` | Other values for some of the `settings`, to change [one at a time](#one-setting-at-a-time) |
 | `ignore` | Files in `source` that don't make another version of the pipeline, such as `["*.md", "test"]` |
 | `read_pairs` | For this pipeline, instead of the ones at the top |
 | `samplesheet` | For pipelines that take one: its columns, such as `{id = "{id}", r1 = "{r1}"}`. Its path is `{samplesheet}` |
@@ -50,6 +51,21 @@ itself, as some tools refuse a folder that exists. If yours doesn't, start `comm
 
 What belongs to one computer, such as paths, goes in `local.toml`, which has the same
 settings and isn't in git. Its `[env]` sets environment variables.
+
+### One setting at a time
+
+Most settings are left as they are, without knowing if they matter. To find out, give the usual values in
+`settings`, and others to try in `perturb`:
+
+```toml
+settings = {min_depth = 20, min_quality = 30}
+perturb = {min_depth = [10, 40], min_quality = [20, 35]}
+```
+
+Each sample is run with the usual settings, and then with one of them changed at a time: 5 runs here, where a
+`sweep` of the same values would take 9. The report lists the settings from the most answers changed to the
+fewest. `perturb` can't be combined with `sweep`; make another `[pipeline.NAME]` for that.
+[What it can and can't tell](methods.md#which-settings-matter).
 
 ## samples.tsv
 

@@ -30,6 +30,17 @@ two versions apart with far fewer samples than their separate intervals suggest.
 samples. The report shows how they moved as samples were added. Decide how many to run, or on a `margin`,
 beforehand: stopping when the numbers look good makes them look better than they are.
 
+## Which settings matter
+
+[Changing one setting at a time](benchmark.md#one-setting-at-a-time) shows how sensitive the results are to each.
+Every run is compared with the usual settings on the same reads.
+
+- **Try values that somebody might choose.** After tiny changes everything looks stable, and after absurd ones nothing does.
+- **Include difficult samples,** and fewer reads: with easy ones, few settings matter.
+- **Settings that only matter together don't show.** One that seems harmless can matter once another has changed.
+- **It doesn't tell which value is best.** That takes more samples, and held-out ones to check it.
+- **Some pipelines don't give the same results each time.** For those, part of the difference is chance.
+
 ## Settings and held-out samples
 
 The more settings you try, the more likely it is that one looks best by chance. That

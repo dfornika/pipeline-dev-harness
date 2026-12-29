@@ -48,3 +48,32 @@ command = "fleur run {fleur_options} --no-progress -w {work} --outdir {out} {wor
 samplesheet = {id = "{id}", r1 = "{r1}", r2 = "{r2}"}
 keep = ["summary.tsv", "variants.tsv", "{id}.fasta", "{id}.vcf.gz"]
 judge = "python3 judge.py {kept}/{id}.fasta answers/{id}.fasta answers/reference.fasta {judged}"
+
+# Which settings matter? One at a time is changed from its usual value, to ones that somebody might choose.
+# min_covered and warn_covered are left out: they only decide what a sample is called.
+[pipeline.fleur-settings]
+source = "{workflows}/tiling-amplicons"
+ignore = ["*.md", "test"]
+read_pairs = [30_000, 100_000]
+command = "fleur run {fleur_options} --no-progress -w {work} --outdir {out} {workflows}/tiling-amplicons/tiling-amplicons.cwl --samples {samplesheet} --scheme {scheme} --depth {depth} --min_mapping_quality {min_mapping_quality} --primer_distance {primer_distance} --min_depth {min_depth} --min_frequency {min_frequency} --fixed_frequency {fixed_frequency} --min_strand_frequency {min_strand_frequency}"
+samplesheet = {id = "{id}", r1 = "{r1}", r2 = "{r2}"}
+keep = ["summary.tsv", "variants.tsv", "{id}.fasta"]
+judge = "python3 judge.py {kept}/{id}.fasta answers/{id}.fasta answers/reference.fasta {judged}"
+
+[pipeline.fleur-settings.settings]
+depth = 200
+min_mapping_quality = 20
+primer_distance = 35
+min_depth = 20
+min_frequency = 0.2
+fixed_frequency = 0.8
+min_strand_frequency = 0.05
+
+[pipeline.fleur-settings.perturb]
+depth = [100, 400]
+min_mapping_quality = [10, 30]
+primer_distance = [15, 70]
+min_depth = [10, 40]
+min_frequency = [0.1, 0.3]
+fixed_frequency = [0.7, 0.9]
+min_strand_frequency = [0, 0.1]

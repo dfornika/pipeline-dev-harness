@@ -45,7 +45,7 @@ def cmd_next(benchmark, a):
     for j in benchmark.jobs():
         if j.id not in done:
             todo.setdefault(j.sample, []).append(j)
-    arms = report.arms(results)
+    arms = {k: v for k, v in report.arms(results).items() if k[0] not in report.perturbed(benchmark)}
     names = report.arm_names(arms)
     for k, versions in arms.items():
         jobs = list(versions.values())[-1]
