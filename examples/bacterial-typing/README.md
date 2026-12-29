@@ -55,7 +55,7 @@ All 23 sequence types are right. The differences are in the resistance genes:
 | Why | Isolates |
 |---|---|
 | The gene is found, but under another name: `aac(6')-Ib-cr5` as `aac(6')-Ib-D181Y` in three, and `aac(6')-Ie::aph(2'')-Ia` as `aph(2'')-Ii` in one | 1309, 1281, 444, 6 |
-| Two genes aren't in the assembly. Not looked into | 444 |
+| Two genes, `blaCTX-M` and `sul1`, are in the assembly in pieces, too short to be reported. Each has two copies in the genome, and the contigs break where those differ | 444 |
 | Unexpected genes that the reads support, but the finished genome lacks: probably plasmids missing from it | 2, 24, 47, 629 |
 
 The first matters: `aac(6')-Ib-cr` also acts on quinolones, and its relatives don't.

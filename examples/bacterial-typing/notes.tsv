@@ -1,6 +1,6 @@
 FDAARGOS_1309	abricate calls aac(6')-Ib-cr5 aac(6')-Ib-D181Y, on the finished genome too
 FDAARGOS_1281	abricate calls aac(6')-Ib-cr5 aac(6')-Ib-D181Y, on the finished genome too
-FDAARGOS_444	abricate calls aac(6')-Ib-cr5 aac(6')-Ib-D181Y, on the finished genome too. blaCTX-M and sul1 aren't in the assembly; not looked into
+FDAARGOS_444	abricate calls aac(6')-Ib-cr5 aac(6')-Ib-D181Y, on the finished genome too. blaCTX-M and sul1 are in the assembly, but in pieces: each has two copies in the genome, and the contigs break where those differ. The longest piece is 73% and 67% of the gene, below abricate's limit of 80%
 FDAARGOS_6	abricate calls aac(6')-Ie::aph(2'')-Ia aph(2'')-Ii, at 83% identity, on the finished genome too
 FDAARGOS_2	The unexpected genes are on contigs that the finished genome mostly or wholly lacks. It is probably incomplete
 FDAARGOS_24	The unexpected gene is on a contig that the finished genome lacks. It is probably incomplete
