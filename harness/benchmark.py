@@ -117,6 +117,8 @@ class Benchmark:
             r["set"] = r.get("set") or "development"
             if r["set"] not in ("development", "held-out"):
                 raise Problem(f"{name}: the set of {r['id']} must be development or held-out, not {r['set']}")
+            if r.get("first_pairs") and not re.fullmatch("[1-9][0-9]*", r["first_pairs"]):
+                raise Problem(f"{name}: first_pairs of {r['id']} must be a number of read pairs, not {r['first_pairs']!r}")
         return {r["id"]: r for r in rows}
 
     def version(self, pipeline):

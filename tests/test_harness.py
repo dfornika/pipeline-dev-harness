@@ -158,6 +158,43 @@ class Toy(unittest.TestCase):
         self.assertIn("checksum", out)
         self.assertFalse(os.path.exists(f"{self.dir}/data/s1/s1_1.fastq.gz"))
 
+    def add_column(self, name, values):
+        with open(self.dir + "/samples.tsv") as f:
+            lines = f.read().splitlines()
+        self.write("samples.tsv", "".join(f"{x}\t{v}\n" for x, v in zip(lines, [name, *values])))
+
+    def test_columns_in_commands(self):
+        self.add_column("species", ["E. coli; 'x'", "", "", ""])
+        toml = (BENCHMARK % sys.executable).replace("{r1} {out}\"", "{r1} {out} && printf %s {species} > {out}/species.txt\"")
+        toml = toml.replace('["count.txt"]', '["*.txt"]')
+        self.write("benchmark.toml", toml + 'samplesheet = {id = "{id}", name = "{species}", r1 = "{r1}"}\n')
+        self.assertEqual(self.harness("run", "-s", "s1", "-s", "s2", "-n", "all")[0], 0)
+        for job in self.jobs():
+            expected = "E. coli; 'x'" if job["sample"] == "s1" else ""
+            with open(f"{self.dir}/kept/{job['folder']}/species.txt") as f:
+                self.assertEqual(f.read(), expected)
+            with open(f"{self.dir}/runs/{job['folder']}/samples.csv") as f:
+                self.assertEqual(f.read().splitlines()[1], f"{job['sample']},{expected},{self.dir}/data/{job['sample']}/{job['sample']}_1.fastq.gz")
+
+    def test_first_pairs(self):
+        self.add_column("first_pairs", ["50", "1000", "", ""])
+        with open(self.dir + "/samples.tsv") as f:
+            text = f.read()
+        wrong = hashlib.md5(gzip.compress(fastq(200))).hexdigest()
+        self.assertIn("checksum", self.harness("fetch", "-s", "s1")[1])
+        self.assertEqual(os.listdir(self.dir + "/data/s1"), [])
+        self.assertIn(wrong, text)
+        self.write("samples.tsv", text.replace(wrong, hashlib.md5(fastq(50)).hexdigest(), 1))
+        self.assertEqual(self.harness("fetch", "-s", "s1")[0], 0)
+        benchmark = Benchmark(self.dir)
+        for column in ("r1", "r2"):
+            with data.opened(data.file_of(benchmark, "s1", column)) as f:
+                self.assertEqual(f.read(), fastq(50))
+        data.download_first(benchmark.samples["s2"]["r1"], self.dir + "/x.gz", 1000)  # it has fewer
+        self.assertEqual(data.count_reads(self.dir + "/x.gz"), 300)
+        self.write("samples.tsv", text.replace("\t50\n", "\tmany\n"))
+        self.assertIn("first_pairs", str(self.harness("plan")[0]))
+
     def test_clean(self):
         self.harness("run", "-n", "100", "-n", "all")
         benchmark = Benchmark(self.dir)

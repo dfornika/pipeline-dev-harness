@@ -30,15 +30,15 @@ def shell(command, cwd, env, log, running):
             running.discard(p)
 
 
-def values(benchmark, job, folder, files=None):
-    """What the commands of benchmark.toml can refer to."""
-    v = {**benchmark.vars, **{k: shlex.quote(str(x)) for k, x in json.loads(job.settings).items()},
-         "id": job.sample, "folder": shlex.quote(folder), "out": shlex.quote(os.path.join(folder, "out")),
-         "work": shlex.quote(os.path.join(folder, "work")), "samplesheet": shlex.quote(os.path.join(folder, "samples.csv")),
-         "kept": shlex.quote(benchmark.path("kept", job.folder)), "judged": shlex.quote(os.path.join(folder, "judged.tsv"))}
-    for column, path in (files or {}).items():
-        v[column] = shlex.quote(path)
-    return v
+def values(benchmark, job, folder, files=None, quote=shlex.quote):
+    """What the commands of benchmark.toml can refer to. The columns of the list of samples
+    are among them, but the files only once they are here."""
+    row = {k: x or "" for k, x in benchmark.samples[job.sample].items() if k and k not in benchmark.files}
+    v = {**json.loads(job.settings), "id": job.sample, "folder": folder, "out": os.path.join(folder, "out"),
+         "work": os.path.join(folder, "work"), "samplesheet": os.path.join(folder, "samples.csv"),
+         "kept": benchmark.path("kept", job.folder), "judged": os.path.join(folder, "judged.tsv"), **(files or {})}
+    quoted = lambda d: {k: quote(str(x)) for k, x in d.items()}
+    return {**quoted(row), **benchmark.vars, **quoted(v)}  # vars as they are: they can be several options
 
 
 def read_judged(path):
@@ -108,7 +108,7 @@ def run_job(benchmark, job, running):
     log, started = os.path.join(folder, "log.txt"), time.monotonic()
     v = values(benchmark, job, folder, files)
     if p.samplesheet:
-        plain = {**v, **files}
+        plain = values(benchmark, job, folder, files, quote=str)
         with open(os.path.join(folder, "samples.csv"), "w", newline="") as f:
             csv.writer(f, lineterminator="\n").writerows(
                 [list(p.samplesheet), [fill(str(x), plain) for x in p.samplesheet.values()]])

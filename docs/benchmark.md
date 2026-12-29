@@ -1,7 +1,7 @@
 # Files of a benchmark
 
 A benchmark is a folder with these files. [examples/tiling-amplicons](https://github.com/dfornika/pipeline-dev-harness/tree/main/examples/tiling-amplicons)
-is a complete one.
+is a complete one, and [examples/bacterial-typing](https://github.com/dfornika/pipeline-dev-harness/tree/main/examples/bacterial-typing) another.
 
 | File | |
 |---|---|
@@ -44,7 +44,7 @@ judge = "python3 judge.py {kept} answers/{id}.vcf {judged}"
 | `samplesheet` | For pipelines that take one: its columns, such as `{id = "{id}", r1 = "{r1}"}`. Its path is `{samplesheet}` |
 
 The commands can use `{id}`, the files (`{r1}`, `{r2}`), `{out}`, `{work}` for
-temporary files, `{kept}`, `{benchmark}` (its folder), `{judged}`, `{samplesheet}`, and the `vars` and settings.
+temporary files, `{kept}`, `{benchmark}` (its folder), `{judged}`, `{samplesheet}`, the `vars` and settings, and the columns of `samples.tsv`.
 `command` runs in a folder of its own, and `judge` in the benchmark's. The pipeline has to make `{out}`
 itself, as some tools refuse a folder that exists. If yours doesn't, start `command` with `mkdir -p {out} &&`.
 
@@ -58,10 +58,14 @@ settings and isn't in git. Its `[env]` sets environment variables.
 | `id` | Unique name |
 | `r1`, `r2` | Web addresses, or paths relative to the benchmark's folder. For other files, list the columns in `benchmark.toml`: `files = ["reads"]` |
 | `r1_md5`, `r2_md5` | Optional: checksums of the files. Without them, downloads aren't checked, and `clean` won't suggest to delete them |
+| `first_pairs` | Optional: download only this many read pairs, from the start of the files, when there are far more than you need. The checksums are then of the uncompressed reads |
 | `batch` | Optional: to run a few samples at a time |
 | `set` | Optional: `held-out` for samples to keep apart. Others are for `development` |
 
-Other columns are ignored. **Held-out samples** are left out of everything unless you add
+**Other columns** are yours, to use as `{name}` in the commands and the `samplesheet`: such as `{genome_size}`,
+when it isn't the same for all samples. After changing one, finished jobs don't run again.
+
+**Held-out samples** are left out of everything unless you add
 `--held-out`. Don't look at them until the pipeline is finished: they show how it does on
 samples that it wasn't adjusted to.
 

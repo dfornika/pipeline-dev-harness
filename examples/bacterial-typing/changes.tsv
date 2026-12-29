@@ -1,0 +1,2 @@
+pipeline	version	date	runs_before	change	expected
+fleur-workflow	2cd7376c2a	2026-12-28	0	None: the workflow as it was in round 2 of its own development folder, now run by the harness	The same answers as in round 2: 15 isolates right, 8 with differences (1309, 1281, 444, 6, 2, 24, 47 and 629, as in notes.tsv), and 1327 not assessed for too few reads

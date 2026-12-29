@@ -26,7 +26,8 @@ uv tool install --editable .
 ## Use
 
 In a folder with a [benchmark](https://dfornika.github.io/pipeline-dev-harness/benchmark/),
-such as [examples/tiling-amplicons](examples/tiling-amplicons/):
+such as [examples/tiling-amplicons](examples/tiling-amplicons/) or
+[examples/bacterial-typing](examples/bacterial-typing/):
 
 ```bash
 harness run -j 3

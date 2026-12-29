@@ -2,10 +2,12 @@
 import gzip
 import hashlib
 import http.client
+import itertools
 import os
 import random
 import time
 import urllib.request
+import zlib
 
 from .benchmark import Problem
 
@@ -18,7 +20,8 @@ def file_of(benchmark, sample, column):
     """Where a sample's file is, or will be once downloaded."""
     place = benchmark.samples[sample][column]
     if is_url(place):
-        return benchmark.path("data", sample, os.path.basename(place))
+        first = benchmark.samples[sample].get("first_pairs")
+        return benchmark.path("data", sample, (f"first-{first}-" if first else "") + os.path.basename(place))
     return os.path.normpath(benchmark.path(os.path.expanduser(place)))
 
 
@@ -57,6 +60,30 @@ def download(url, path, md5=None):
     os.replace(part, path)
 
 
+def download_first(url, path, pairs, md5=None):
+    """Download only the first `pairs` reads of a gzipped FASTQ file, or all if it has fewer.
+    `md5` is of the reads themselves, as compressing them again may give other files."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    part = path + ".part"
+    for failures in range(1, 7):
+        found = hashlib.md5()
+        try:
+            with urllib.request.urlopen(url, timeout=60) as r, gzip.open(r) as f, gzip.open(part, "wb", 4) as g:
+                for line in itertools.islice(f, 4 * pairs):
+                    found.update(line)
+                    g.write(line)
+            break
+        except (OSError, EOFError, zlib.error, http.client.HTTPException) as e:
+            os.path.exists(part) and os.remove(part)
+            if failures == 6 or getattr(e, "code", None) == 404 or isinstance(e, gzip.BadGzipFile):
+                raise Problem(f"Could not download the first reads of {url}: {e}")
+            time.sleep(2 + 10 * (failures - 1))
+    if md5 and found.hexdigest() != md5:
+        os.remove(part)
+        raise Problem(f"The first reads of {url} don't have the checksum in the list of samples. They may have changed.")
+    os.replace(part, path)
+
+
 def digest(path):
     with open(path, "rb") as f:
         return hashlib.file_digest(f, "md5").hexdigest()
@@ -69,7 +96,11 @@ def fetch(benchmark, sample):
         row = benchmark.samples[sample]
         if not is_url(row[column]):
             raise Problem(f"There is no {file_of(benchmark, sample, column)} ({column} of {sample})")
-        download(row[column], file_of(benchmark, sample, column), row.get(column + "_md5"))
+        path, md5 = file_of(benchmark, sample, column), row.get(column + "_md5")
+        if row.get("first_pairs"):
+            download_first(row[column], path, int(row["first_pairs"]), md5)
+        else:
+            download(row[column], path, md5)
         got += 1
     return got
 

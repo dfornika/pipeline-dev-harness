@@ -57,4 +57,5 @@ nav:
   - Files of a benchmark: benchmark.md
   - How it compares: methods.md
   - "Example: tiling amplicons": example.md
+  - "Example: bacterial typing": example-typing.md
   - Similar tools: similar-tools.md

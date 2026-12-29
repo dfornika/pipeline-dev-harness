@@ -1,0 +1,17 @@
+title = "Bacterial typing: sequence types and resistance genes from short reads"
+
+# The start of each isolate's files, for 30x of its genome (first_pairs in samples.tsv). Not
+# cut down further: the genomes differ in size, so the same number of reads isn't the same depth
+read_pairs = ["all"]
+
+[vars]
+workflows = "~/code/fleur-workflows"   # github.com/fleur-cwl/workflows
+fleur_options = ""                     # such as --container-engine apptainer, in local.toml
+
+[pipeline.fleur-workflow]
+source = "{workflows}/bacterial-typing"
+ignore = ["*.md", "*.export.yml", "test", "development"]
+command = "fleur run {fleur_options} --no-progress -w {work} --outdir {out} {workflows}/bacterial-typing/bacterial-typing.cwl --samples {samplesheet}"
+samplesheet = {id = "{id}", r1 = "{r1}", r2 = "{r2}", genome_size = "{genome_size}", mlst_scheme = "{mlst_scheme}"}
+keep = ["summary.tsv", "genes.tsv"]
+judge = "python3 judge.py {kept} {id} answers {judged}"
