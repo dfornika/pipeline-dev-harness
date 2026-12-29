@@ -18,7 +18,8 @@ less with these options. Each but the last can be repeated.
 
 ## plan
 
-What there is to run, how much of it is done, and about how long the rest takes.
+What there is to run, how much of it is done, and about how long the rest takes. For a [screening design](benchmark.md#settings-that-matter-together),
+also which pairs of settings it can't tell apart.
 
 ## fetch
 

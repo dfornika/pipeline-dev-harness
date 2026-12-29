@@ -77,3 +77,25 @@ min_depth = [10, 40]
 min_frequency = [0.1, 0.3]
 fixed_frequency = [0.7, 0.9]
 min_strand_frequency = [0, 0.1]
+
+# Which settings matter together? The same seven, each at a low and a high value, in 16 runs per sample.
+# Their order decides which pairs can't be told apart. In this one primer_distance and min_depth are only mixed
+# with depth and min_frequency, and with min_mapping_quality and fixed_frequency. And what primer_distance, min_depth and
+# min_strand_frequency do all three together, as they decide on the check for both strands, isn't mixed with a single setting.
+[pipeline.fleur-screen]
+source = "{workflows}/tiling-amplicons"
+ignore = ["*.md", "test"]
+read_pairs = [30_000, 100_000]
+command = "fleur run {fleur_options} --no-progress -w {work} --outdir {out} {workflows}/tiling-amplicons/tiling-amplicons.cwl --samples {samplesheet} --scheme {scheme} --depth {depth} --min_mapping_quality {min_mapping_quality} --primer_distance {primer_distance} --min_depth {min_depth} --min_frequency {min_frequency} --fixed_frequency {fixed_frequency} --min_strand_frequency {min_strand_frequency}"
+samplesheet = {id = "{id}", r1 = "{r1}", r2 = "{r2}"}
+keep = ["summary.tsv", "variants.tsv", "{id}.fasta"]
+judge = "python3 judge.py {kept}/{id}.fasta answers/{id}.fasta answers/reference.fasta {judged}"
+
+[pipeline.fleur-screen.screen]
+depth = [100, 400]
+min_mapping_quality = [10, 30]
+min_depth = [10, 40]
+primer_distance = [15, 70]
+min_strand_frequency = [0, 0.1]
+fixed_frequency = [0.7, 0.9]
+min_frequency = [0.1, 0.3]

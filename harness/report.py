@@ -7,7 +7,7 @@ import os
 import statistics
 from datetime import date
 
-from . import changes, db
+from . import changes, db, screen
 from .stats import mean_interval, samples_needed, share_interval, sign_test
 
 e = lambda x: html.escape(str(x))
@@ -121,8 +121,9 @@ def outlook(benchmark, s):
     return f"{now}. A margin of {pct(benchmark.margin)} to each side takes " + (f"about {need} samples, if the share stays the same" if need else "thousands of samples")
 
 
-def perturbed(benchmark):
-    return {p.name for p in benchmark.pipelines.values() if p.perturb}
+def exploring(benchmark):
+    """The pipelines that are run to find out which settings matter."""
+    return {p.name for p in benchmark.pipelines.values() if p.perturb or p.screen}
 
 
 def defaults(benchmark, pipeline):
@@ -212,8 +213,118 @@ def sensitivity_section(benchmark, pipeline, found):
             + (f"<p>Changed no answers or measures: {e(', '.join(same))}.</p>" if same else "")
             + ("<h3>The answers that changed</h3><ul>" + "".join(f"<li>{e(k)} {e(r['value'])}, {level_name(r['pairs'])} read pairs: {what(r)}</li>"
                                                                  for k, rs in found for r in rs if r["changes"]) + "</ul>" if any(r["changes"] for _, rs in found for r in rs) else "")
-            + "<p>How much a setting seems to matter depends on how far it was moved, and on the samples. Settings that only matter together don't show here. "
+            + "<p>How much a setting seems to matter depends on how far it was moved, and on the samples. Settings that only matter together don't show here, but do with <code>screen</code>. "
               "If the pipeline doesn't give the same results each time, some of this is chance.</p>")
+
+
+def together(benchmark, pipeline, everything):
+    """What the screening design found: {"settings": [row], "pairs": [row], "left_out": how many
+    samples and levels that don't have all its runs yet}. Each row has the settings, or the pairs
+    that can't be told apart, and a dict of numbers per level: from most answers changed to fewest."""
+    p = benchmark.pipelines[pipeline]
+    design, combinations = screen.runs(list(p.screen)), [tuple(sorted(s.items())) for s in p.combinations()]
+    versions = {}  # {version: {(level, sample): {settings: job}}}
+    for settings in combinations:
+        for version, jobs in everything.get((pipeline, settings), {}).items():
+            for j in jobs:
+                versions.setdefault(version, {}).setdefault((j["pairs"], j["sample"]), {})[settings] = j
+    if not versions:
+        return None
+    # The latest version, or the latest one that has a sample with all runs
+    last = lambda v: max(j["finished_at"] for by in versions[v].values() for j in by.values())
+    complete = lambda v: any(len(by) == len(design) for by in versions[v].values())
+    version = max(versions, key=lambda v: (complete(v), last(v)))
+    levels = {}
+    for (level, _), by in sorted(versions[version].items(), key=lambda x: (level_key(x[0][0]), x[0][1])):
+        if len(by) == len(design):
+            levels.setdefault(level, []).append([by[s] for s in combinations])
+
+    def numbers(settings, samples):
+        what = lambda values: screen.effect(design, settings, values)
+        r = {"n": len(samples), "samples": 0, "better": 0, "worse": 0, "errors": 0, "answers": [], "measures": {}}
+        measures = {}
+        for jobs in samples:
+            ok = [assessed(j) for j in jobs]
+            items = {i: o == "extra" for j in jobs for i, (o, _) in j["answers"].items()}
+            changed = []
+            for item, extra in items.items():
+                given = [j["answers"].get(item, (None,))[0] if a else None for j, a in zip(jobs, ok)]
+                x = what([o is None if extra else o == "right" for o in given])  # not giving an extra answer is right
+                r["better"], r["worse"] = r["better"] + max(x, 0), r["worse"] + max(-x, 0)
+                wrong = what([o in ("wrong", "extra") for o in given])
+                r["errors"] += wrong
+                if x or wrong:
+                    changed.append((max(abs(x), abs(wrong)), item, jobs[0]["sample"]))
+            r["answers"] += changed
+            r["samples"] += bool(changed)
+            for name in {**jobs[0]["measures"], "assessed": ""}:
+                values = ok if name == "assessed" else [number(j["measures"].get(name)) for j in jobs]
+                if None not in values:
+                    measures.setdefault(name, []).append(what(values))
+        r["answers"].sort(key=lambda a: -a[0])
+        r["measures"] = {k: m for k, v in measures.items() if abs(m := statistics.fmean(v)) > 1e-9}
+        return r
+
+    size = lambda row: max((max(r["better"] + r["worse"], abs(r["errors"])) for r in row[1].values()), default=0)
+    rows = lambda groups: sorted(((g, {l: numbers(g[0], samples) for l, samples in levels.items()}) for g in groups), key=size, reverse=True)
+    settings = rows([[(k,)] for k in p.screen])
+    # Of pairs that can't be told apart, first the likeliest: whose settings both matter by themselves for the same answers
+    alone = {(g[0][0], l, i, s): x for g, by in settings for l, r in by.items() for x, i, s in r["answers"]}
+    likely = lambda pair, by: -sum(min(alone.get((k, l, i, s), 0) for k in pair) for l, r in by.items() for _, i, s in r["answers"])
+    pairs = [(sorted(g, key=lambda pair: likely(pair, by)), by) for g, by in rows(screen.pairs(list(p.screen)))]
+    return {"settings": settings, "pairs": pairs, "levels": levels,
+            "design": design, "left_out": sum(len(by) < len(design) for by in versions[version].values())}
+
+
+def together_section(benchmark, pipeline, found):
+    values, design = benchmark.pipelines[pipeline].screen, found["design"]
+    title = f"<h2>Which settings matter together? {e(pipeline)}</h2>"
+    left_out = f"<p>Left out, as not all of their {len(design)} runs are done: {found['left_out']} of the samples, counted at each number of read pairs.</p>" if found["left_out"] else ""
+    if not found["levels"]:
+        return title + left_out
+    size = lambda r: max(r["better"] + r["worse"], abs(r["errors"]))
+    touched = lambda by: any(size(r) or r["measures"] for r in by.values())
+    amount = lambda x, sign="": f"{x:{sign}.2f}".rstrip("0").rstrip(".") if abs(x) >= 0.005 else "–"
+    cells = lambda level, r: [level_name(level), amount(r["better"]), amount(r["worse"]), amount(r["errors"], "+"), f"{r['samples']} of {r['n']}",
+                              "<br>".join(f"{e(m.replace('_', ' '))} {v:+.2g}".replace(" ", "&nbsp;") for m, v in r["measures"].items()) or "–"]
+    head = ["Read pairs", "Better", "Worse", "Errors", "In samples", "Measures, on average"]
+    single = [[e(g[0][0]) if i == 0 else "", *([e(v) for v in values[g[0][0]]] if i == 0 else ["", ""]), *cells(l, r)]
+              for g, by in found["settings"] if touched(by) for i, (l, r) in enumerate(by.items())]
+    double = [[" or<br>".join(e(screen.names_of([pair])) for pair in g) if i == 0 else "", *cells(l, r)]
+              for g, by in found["pairs"] if touched(by) for i, (l, r) in enumerate(by.items())]
+    same = [e(screen.names_of(g) if len(g[0]) > 1 else g[0][0]) for g, by in found["settings"] + found["pairs"] if not touched(by)]
+
+    def closer(group, by):
+        """The averages behind the effect of a pair, at the level where it is largest."""
+        level = max(by, key=lambda l: size(by[l]))
+        samples, answers = found["levels"][level], by[level]["answers"]
+        count = lambda j, *outcomes: sum(o in outcomes for o, _ in j["answers"].values()) if assessed(j) else 0
+        def average(a, b, high):
+            at = [i for i, run in enumerate(design) if (run[a], run[b]) == high]
+            right, wrong = (sum(count(jobs[i], *o) for jobs in samples for i in at) / len(at) for o in (["right"], ["wrong", "extra"]))
+            return f"{right:.4g} right, {wrong:.3g} error{'s' * (wrong != 1)}"
+        return (f"<p><strong>{e(screen.names_of(group))}</strong>, {level_name(level)} read pairs</p>"
+                + table(["Settings", "Both low", "Only the first high", "Only the second high", "Both high"],
+                        [[e(screen.names_of([(a, b)]))] + [average(a, b, high) for high in [(False, False), (True, False), (False, True), (True, True)]] for a, b in group], {1, 2, 3, 4})
+                + "<p>The answers behind it, from the most affected: " + ", ".join(f"{e(i)} of {e(s)}" for _, i, s in answers[:6]) + (f", and {len(answers) - 6} more" if len(answers) > 6 else "") + ".</p>")
+
+    strongest = [(g, by) for g, by in found["pairs"] if any(size(r) for r in by.values())][:3]
+    mixed = [g for g, _ in found["pairs"] if len(g) > 1]
+    n = len(values)
+    return (title + f"<p>Each sample was run {len(design)} times on the same reads, with every setting at its low value in half of the runs and at its high one in the others. "
+            "The numbers are answers, of all the samples together: how many more there are, on average, with the setting high than with it low. "
+            "Better are answers that became right, or extra ones that went away; worse is the opposite.</p>" + left_out
+            + "<h3>Each setting by itself</h3>" + (table(["Setting", "Low", "High", *head], single, set(range(1, 8))) if single else "<p>None changed anything.</p>")
+            + "<h3>Two settings together</h3><p>What two settings do together, beyond what each does by itself: half of how much more the first does when the second is high than when it is low.</p>"
+            + (table(["Settings", *head], double, set(range(1, 6))) if double else "<p>No two settings changed anything together.</p>")
+            + (f"<p>Changed no answers or measures: {'; '.join(same)}.</p>" if same else "")
+            + ("<h3>What it can't tell apart</h3><p>With " + f"{n} settings in {len(design)} runs, these pairs always come out the same. An effect of one can be of any of them, or of several. "
+               "Where one had an effect, the first is the likeliest, as its settings also matter the most by themselves for the same answers. That is a guess:</p><ul>"
+               + "".join(f"<li>{e(screen.names_of(g))}</li>" for g in mixed) + "</ul><p>To find out which, run a <code>sweep</code> of the settings of one pair.</p>" if mixed
+               else "<p>With this number of settings, every pair can be told from the others.</p>")
+            + (f"<p>What three settings only do together can show up as an effect of {'two others together' if n == 5 else 'another setting by itself'}.</p>" if n > 4 else "")
+            + ("<h3>The strongest pairs, closer</h3><p>Right answers and errors of all the samples together, on average over the runs with these values.</p>" + "".join(closer(*x) for x in strongest) if strongest else "")
+            + "<p>How much a setting seems to matter depends on how far apart its values are, and on the samples. If the pipeline doesn't give the same results each time, some of this is chance.</p>")
 
 
 def table(head, rows, numbers=()):
@@ -280,7 +391,7 @@ def outcome_text(j):
 
 def write(benchmark, path, held_out=False, say=print):
     jobs = [j for j in db.load(db.connect(benchmark.path("harness.db")), held_out) if j["sample"] in benchmark.samples]
-    one_at_a_time = perturbed(benchmark)
+    explored = exploring(benchmark)
     if not jobs:
         say("There are no results yet")
         return
@@ -294,14 +405,17 @@ def write(benchmark, path, held_out=False, say=print):
     count = {}
     for p, _ in latest:
         count[p] = count.get(p, 0) + 1
-    ordinary = [k for k in latest if k[0] not in one_at_a_time]
+    ordinary = [k for k in latest if k[0] not in explored]
+    unscreened = [k for k in latest if k not in ordinary and not benchmark.pipelines[k[0]].screen]
     main = ([k for k in ordinary if count[k[0]] == 1] or ordinary
-            or [k for k in latest if k == defaults(benchmark, k[0])] or list(latest))
-    swept = [p for p in count if count[p] > 1 and p not in one_at_a_time and len(main) < len(ordinary)]
-    settings_found = {p: s for p in count if p in one_at_a_time and (s := sensitivity(benchmark, p, everything))}
+            or [k for k in unscreened if k == defaults(benchmark, k[0])] or unscreened)
+    swept = [p for p in count if count[p] > 1 and p not in explored and len(main) < len(ordinary)]
+    settings_found = {p: s for p in count if p in explored and benchmark.pipelines[p].perturb and (s := sensitivity(benchmark, p, everything))}
+    screened = {p: s for p in count if p in explored and benchmark.pipelines[p].screen and (s := together(benchmark, p, everything))}
+    samples = {j["sample"] for js in latest.values() for j in js}
     version_of = {p: ", ".join(sorted({j["version"] for k in latest if k[0] == p for j in latest[k]})) for p in count}
     # Its runs are there to show what settings do, not how good the pipeline is: only in that section
-    for k in [k for k in latest if k[0] in one_at_a_time and k not in main]:
+    for k in [k for k in latest if k[0] in explored and k not in main]:
         for d in (everything, latest, numbers):
             del d[k]
     names = arm_names(everything)
@@ -329,6 +443,8 @@ def write(benchmark, path, held_out=False, say=print):
     parts.append("<h2>The numbers</h2><p>In brackets, 95% intervals: over samples, not over answers. An average gets none with fewer than 5 samples, or if they are all the same.</p>" + table(
         head, rows(main), set(range(1, 10))))
 
+    if not main:  # only a screening design: it has a section of its own
+        parts, levels = [], [None]
     top = levels[-1]
     grown = {k: growth(benchmark, [j for j in latest[k] if j["pairs"] == top]) for k in shown if top in numbers[k]}
     steps = sorted({n for g in grown.values() for n in g})
@@ -370,6 +486,7 @@ def write(benchmark, path, held_out=False, say=print):
                      "<p>The more settings are tried, the likelier it is that one looks best by chance.</p>")
 
     parts += [sensitivity_section(benchmark, p, found) for p, found in settings_found.items()]
+    parts += [together_section(benchmark, p, found) for p, found in screened.items()]
 
     text, noted = [], {(c["pipeline"], c["version"]): c for c in changes.read(benchmark)}
     for k, versions in everything.items():
@@ -393,12 +510,12 @@ def write(benchmark, path, held_out=False, say=print):
     for j, name in wrong:
         what = e(j["error"]) if j["status"] == "failed" else items_text(errors(j))
         by_sample.setdefault(j["sample"], {}).setdefault(what, []).append(f"{e(name)} {level_name(j['pairs'])}")
-    parts.append("<h2>What to look into</h2><p>Every wrong or extra answer, and why, as far as somebody has written it down in <code>notes.tsv</code>.</p>"
-                 + (table(["Sample", "Wrong or extra", "In", "Note"], [
-                     [e(s) if i == 0 else "", what, "; ".join(where), "<br>".join(map(e, notes.get(s, ["–"]))) if i == 0 else ""]
-                     for s, whats in by_sample.items() for i, (what, where) in enumerate(whats.items())]) if wrong else "<p>Nothing.</p>"))
+    if latest:
+        parts.append("<h2>What to look into</h2><p>Every wrong or extra answer, and why, as far as somebody has written it down in <code>notes.tsv</code>.</p>"
+                     + (table(["Sample", "Wrong or extra", "In", "Note"], [
+                         [e(s) if i == 0 else "", what, "; ".join(where), "<br>".join(map(e, notes.get(s, ["–"]))) if i == 0 else ""]
+                         for s, whats in by_sample.items() for i, (what, where) in enumerate(whats.items())]) if wrong else "<p>Nothing.</p>"))
 
-    samples = {j["sample"] for js in latest.values() for j in js}
     facts = [("Samples", f"{len(samples)}, {'held out' if held_out else 'for development'}"), ("Made on", date.today().isoformat())]
     facts += [(e(p), "version " + v) for p, v in version_of.items()]
     with open(os.path.join(os.path.dirname(__file__), "report.html")) as f:
@@ -414,4 +531,7 @@ def write(benchmark, path, held_out=False, say=print):
                 f"{s['clean']} of {s['assessed']}" + (f", {s['n'] - s['assessed']} failed or not assessed" if s["n"] > s["assessed"] else ""))
     for p, found in settings_found.items():
         say(f"  {p}, most answers changed by one setting: " + ", ".join(f"{k} {max(len(r['changes']) for r in rows)}" for k, rows in found))
+    for p, found in screened.items():
+        strongest = [screen.names_of(g) for g, by in found["pairs"] if any(r["answers"] for r in by.values())][:3]
+        say(f"  {p}, settings that changed the most answers together: " + ("; ".join(strongest) or ("none" if found["levels"] else "no sample has all its runs yet")))
     say(f"Report: {path}")

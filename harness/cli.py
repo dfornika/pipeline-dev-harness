@@ -4,7 +4,7 @@ import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
-from . import changes, clean, data, db, report, run
+from . import changes, clean, data, db, report, run, screen
 from .benchmark import Problem, Benchmark
 
 
@@ -35,6 +35,10 @@ def cmd_plan(benchmark, a):
         left = len(mine) - done
         time = f", about {left * seconds[p] / 60:.0f} minutes one at a time" if left and p in seconds else ""
         print(f"  {p} (version {mine[0].version}): {len(mine)} jobs, {done} done, {failed} failed{time}")
+        mixed = [g for g in screen.pairs(list(benchmark.pipelines[p].screen)) if len(g) > 1]
+        if mixed:
+            print("    Settings that matter together can't be told apart in each of these:")
+            print("".join(f"      {screen.names_of(g)}\n" for g in mixed), end="")
 
 
 def cmd_next(benchmark, a):
@@ -45,7 +49,7 @@ def cmd_next(benchmark, a):
     for j in benchmark.jobs():
         if j.id not in done:
             todo.setdefault(j.sample, []).append(j)
-    arms = {k: v for k, v in report.arms(results).items() if k[0] not in report.perturbed(benchmark)}
+    arms = {k: v for k, v in report.arms(results).items() if k[0] not in report.exploring(benchmark)}
     names = report.arm_names(arms)
     for k, versions in arms.items():
         jobs = list(versions.values())[-1]

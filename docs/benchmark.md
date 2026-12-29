@@ -40,6 +40,7 @@ judge = "python3 judge.py {kept} answers/{id}.vcf {judged}"
 | `settings` | Values to use in `command`, such as `{min_depth = 20}` |
 | `sweep` | The same with several values each. Every combination is run |
 | `perturb` | Other values for some of the `settings`, to change [one at a time](#one-setting-at-a-time) |
+| `screen` | A low and a high value for 2 to 8 settings, to find [those that matter together](#settings-that-matter-together) |
 | `ignore` | Files in `source` that don't make another version of the pipeline, such as `["*.md", "test"]` |
 | `read_pairs` | For this pipeline, instead of the ones at the top |
 | `samplesheet` | For pipelines that take one: its columns, such as `{id = "{id}", r1 = "{r1}"}`. Its path is `{samplesheet}` |
@@ -64,8 +65,32 @@ perturb = {min_depth = [10, 40], min_quality = [20, 35]}
 
 Each sample is run with the usual settings, and then with one of them changed at a time: 5 runs here, where a
 `sweep` of the same values would take 9. The report lists the settings from the most answers changed to the
-fewest. `perturb` can't be combined with `sweep`; make another `[pipeline.NAME]` for that.
+fewest. A pipeline has only one of `perturb`, `sweep` and `screen`; make another `[pipeline.NAME]` for each.
 [What it can and can't tell](methods.md#which-settings-matter).
+
+### Settings that matter together
+
+Some settings only matter once another has changed. To find those, give a low and a high value of each in `screen`:
+
+```toml
+settings = {threads = 4}                 # the same in all runs
+screen = {min_depth = [10, 40], min_quality = [20, 35], max_depth = [100, 400], min_length = [50, 100], min_share = [0.1, 0.3]}
+```
+
+Each sample is run 16 times, where every combination of 7 settings would take 128. The report shows what each setting does by itself,
+and what every two do together. With few runs, some pairs of settings can't be told apart:
+
+| Settings | Runs per sample | Pairs of settings |
+|---|---|---|
+| 2, 3 or 4 | 4, 8 or 16: every combination | Each can be told from the others |
+| 5 | 16 | Each can be told from the others |
+| 6 | 16 | In groups of 2 or 3 that can't be told apart |
+| 7 | 16 | In groups of 3 that can't be told apart |
+| 8 | 16 | In groups of 4 that can't be told apart |
+
+`harness plan` lists these groups, and so does the report. They depend on the order of the settings, so look before you run it, and change
+the order if two pairs that you suspect are in the same group.
+[What it can and can't tell](methods.md#which-settings-matter-together).
 
 ## samples.tsv
 
