@@ -37,9 +37,26 @@ Every run is compared with the usual settings on the same reads.
 
 - **Try values that somebody might choose.** After tiny changes everything looks stable, and after absurd ones nothing does.
 - **Include difficult samples,** and fewer reads: with easy ones, few settings matter.
-- **Settings that only matter together don't show.** One that seems harmless can matter once another has changed.
+- **Settings that only matter together don't show.** One that seems harmless can matter once another has changed. For those there is [a screening design](#which-settings-matter-together).
 - **It doesn't tell which value is best.** That takes more samples, and held-out ones to check it.
 - **Some pipelines don't give the same results each time.** For those, part of the difference is chance.
+
+## Which settings matter together
+
+[A screening design](benchmark.md#settings-that-matter-together) changes all settings at once, by a plan: a two-level fractional factorial
+design, as in Box, Hunter and Hunter's *Statistics for Experimenters*. Each setting is high in half of the runs, and the others are
+high as often with it as without it. So every run says something about every setting.
+
+- **What a setting does by itself** is the difference between the runs with it high and those with it low, on average over the values of the others.
+- **What two do together** is half of how much more the first does when the second is high than when it is low. If an answer is only
+  wrong with both high, each of them by itself and the two together all show the same effect: half an answer. The report has the numbers for both
+  low, one high, and both high.
+- **With 6 to 8 settings, some pairs can't be told apart.** The report lists them. It puts first the pair whose settings also matter by themselves for the
+  same answers, but that is a guess. To find out, run a `sweep` of the settings of that pair.
+- **Three settings together can mislead.** With 5 settings, what three do together looks like an effect of the other two. With 6 to 8, it can look like
+  an effect of another setting by itself.
+- **It only sees two values.** It doesn't show what is between them, nor which value is best.
+- **Samples only count once all of their runs are done,** and those that failed or weren't assessed count as nothing found.
 
 ## Settings and held-out samples
 

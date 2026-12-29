@@ -8,6 +8,7 @@ runs/
 kept/
 harness.db*
 report.html
+!/harness/report.html
 local.toml
 
 # The built site

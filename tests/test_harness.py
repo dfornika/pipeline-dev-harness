@@ -12,7 +12,9 @@ import unittest
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
-from harness import clean, cli, data, db, report
+import itertools
+
+from harness import clean, cli, data, db, report, screen
 from harness.stats import mean_interval, samples_needed, share_interval, sign_test
 from harness.benchmark import Problem, Benchmark
 
@@ -276,6 +278,109 @@ version = "echo 1"
             self.perturbed(changes)
             self.assertIn(message, str(self.harness("plan")[0]))
 
+    def screened(self, settings, rule, version="1"):
+        """A pipeline that only writes down its settings, and a judge with `rule`: which answers come out how."""
+        self.write("version", version)
+        self.write("rule.py", "import json, sys\ns = json.load(open(sys.argv[1] + '/settings.json'))\n"
+                   "rows = [('a', 'right')]\n" + rule + "\nwith open(sys.argv[2], 'w') as f:\n    print('item', 'outcome', 'detail', sep='\\t', file=f)\n"
+                   "    for r in rows:\n        print(*r, *[''] * (3 - len(r)), sep='\\t', file=f)\n")
+        names = list(dict.fromkeys(settings["settings"] | settings.get("screen", {})))
+        command = "mkdir -p {out} && printf '{%s}' > {out}/settings.json" % ", ".join(f'\\"{k}\\": {{{k}}}' for k in names)
+        table = lambda d: "{" + ", ".join(f"{k} = {json.dumps(v)}" for k, v in d.items()) + "}"
+        self.write("benchmark.toml", f"""read_pairs = ["all"]
+[pipeline.toy]
+command = "{command}"
+judge = "{sys.executable} {{benchmark}}/rule.py {{kept}} {{judged}}"
+keep = ["settings.json"]
+version = "cat {{benchmark}}/version"
+""" + "".join(f"{k} = {table(v)}\n" for k, v in settings.items()))
+
+    def page(self):
+        self.assertEqual(self.harness("report")[0], 0)
+        with open(self.dir + "/report.html") as f:
+            return f.read()
+
+    # An answer goes wrong if distance and depth are both high, but not with only one of them
+    USUAL = dict(quality=1, cap=1, distance=1, share=1, fixed=1, strand=1, depth=1)
+    RULE = ("rows.append(('b', 'wrong' if s['distance'] == 2 and s['depth'] == 2 else 'right'))\n"
+            "rows += [('c', 'extra')] * (s['share'] == 1)\nrows.append(('covered', 'measure', str(90 + s['cap'])))")
+
+    def test_settings_that_matter_together(self):
+        # One at a time, neither seems to do anything
+        self.screened({"settings": self.USUAL, "perturb": {k: [2] for k in self.USUAL}}, self.RULE)
+        self.harness("run", "-s", "s1", "-s", "s2")
+        page = self.page()
+        self.assertIn("Changed no answers or measures: depth, distance, fixed, quality, strand.", page)
+        # The screening design finds them
+        os.remove(self.dir + "/harness.db")
+        self.screened({"settings": self.USUAL, "screen": {k: [1, 2] for k in self.USUAL}}, self.RULE)
+        out = self.harness("plan", "-s", "s1", "-s", "s2")[1]
+        self.assertIn("32 jobs", out)
+        self.assertIn("quality × share or distance × depth or fixed × strand", out)
+        self.assertIn("toy, quality 1, cap 1, distance 1, share 1, fixed 1, strand 1, depth 1, s1", self.harness("run", "-s", "s1", "-s", "s2")[1])
+        found = report.together(Benchmark(self.dir), "toy", report.arms(self.jobs()))
+        numbers = {g[0][0]: by[None] for g, by in found["settings"]}
+        self.assertEqual({k: (r["better"], r["worse"], r["errors"], r["samples"]) for k, r in numbers.items() if r["answers"]},
+                         {"share": (2, 0, -2, 2), "distance": (0, 1, 1, 2), "depth": (0, 1, 1, 2)})
+        self.assertEqual({k: r["measures"] for k, r in numbers.items() if r["measures"]}, {"cap": {"covered": 1}})
+        # Of the three pairs that can't be told apart, the right one comes first, though it isn't the first in the design
+        strongest = [(g, by[None]) for g, by in found["pairs"] if by[None]["answers"]]
+        self.assertEqual(len(strongest), 1)
+        self.assertEqual(strongest[0][0][0], ("distance", "depth"))
+        self.assertEqual(set(strongest[0][0]), {("distance", "depth"), ("quality", "share"), ("fixed", "strand")})
+        self.assertEqual((strongest[0][1]["worse"], strongest[0][1]["errors"], strongest[0][1]["samples"]), (1, 1, 2))
+        page, out = self.page(), self.harness("report")[1]
+        self.assertIn("Which settings matter together? toy", page)
+        self.assertIn("What it can't tell apart", page)
+        self.assertIn("<td>distance × depth</td><td class=num>4 right, 1 error</td><td class=num>4 right, 1 error</td><td class=num>4 right, 1 error</td><td class=num>2 right, 3 errors</td>", page)
+        self.assertIn("b of s1, b of s2.", page)
+        self.assertNotIn("How much is found?", page)  # there is nothing but the design
+        self.assertIn("answers together: distance × depth or", out)
+        self.assertEqual(self.harness("next")[0], 0)
+
+    def test_two_pairs_that_matter(self):
+        # The likeliest of each three is told by the answers that it changes, not by what else its settings do
+        self.screened({"settings": self.USUAL, "screen": {k: [1, 2] for k in self.USUAL}},
+                      self.RULE + "\nrows += [('z', 'extra')] * (s['strand'] == 2 and s['quality'] == 2)")
+        self.harness("run", "-s", "s1")
+        found = report.together(Benchmark(self.dir), "toy", report.arms(self.jobs()))
+        self.assertEqual({g[0] for g, by in found["pairs"] if by[None]["answers"]}, {("distance", "depth"), ("quality", "strand")})
+
+    def test_screen_of_a_few_settings(self):
+        # With five settings every pair can be told apart
+        few = {k: [1, 2] for k in ["distance", "share", "fixed", "cap", "depth"]}
+        self.screened({"settings": self.USUAL, "screen": few}, self.RULE)
+        self.harness("run", "-s", "s1")
+        found = report.together(Benchmark(self.dir), "toy", report.arms(self.jobs()))
+        self.assertEqual([g for g, by in found["pairs"] if by[None]["answers"]], [[("distance", "depth")]])
+        self.assertIn("every pair can be told from the others", self.page())
+        self.assertNotIn("told apart", self.harness("plan")[1])
+        # A new version with only some of its runs done doesn't hide the last complete one
+        self.screened({"settings": self.USUAL, "screen": few}, self.RULE + "\nif s['cap'] == 2: sys.exit('no')", version="2")
+        self.assertEqual(self.harness("run", "-s", "s2")[0], 1)
+        con = db.connect(self.dir + "/harness.db")
+        with con:
+            con.execute("DELETE FROM job WHERE status = 'failed'")
+        found = report.together(Benchmark(self.dir), "toy", report.arms(self.jobs()))
+        self.assertEqual((found["left_out"], [len(x) for x in found["levels"].values()]), (0, [1]))
+        with con:
+            con.execute("DELETE FROM job WHERE version = '1'")
+        self.assertIn("Left out", self.page())
+        # Failed runs count as nothing found, but not as errors
+        self.assertEqual(self.harness("run", "-s", "s2")[0], 1)
+        found = report.together(Benchmark(self.dir), "toy", report.arms(self.jobs()))
+        cap = next(by[None] for g, by in found["settings"] if g == [("cap",)])
+        self.assertEqual(cap["measures"], {"assessed": -1})
+        self.assertGreater(cap["worse"], 1)
+
+    def test_screen_mistakes(self):
+        for changes, message in [({"screen": {"cap": [1, 2]}}, "2 to 8 settings, not 1"), ({"screen": {"cap": [1, 2], "depth": [1]}}, "low and a high value for depth"),
+                                 ({"screen": {"cap": [1, 2], "depth": [3, 3]}}, "low and a high value for depth"),
+                                 ({"screen": {f"s{i}": [1, 2] for i in range(9)}}, "not 9"),
+                                 ({"screen": {"cap": [1, 2], "depth": [1, 2]}, "perturb": {"cap": [3]}}, "perturb or screen, not both")]:
+            self.screened({"settings": self.USUAL, **changes}, self.RULE)
+            self.assertIn(message, str(self.harness("plan")[0]))
+
     def test_held_out(self):
         self.harness("run", "--held-out", "-n", "all")
         self.assertEqual(self.jobs(), [])
@@ -318,6 +423,35 @@ version = "echo 1"
         self.assertEqual(version(), sub)
         self.write("code/sub/x", "2")
         self.assertNotEqual(version(), sub)
+
+
+class Screen(unittest.TestCase):
+    def test_designs(self):
+        for n in range(2, screen.MOST + 1):
+            names = "abcdefgh"[:n]
+            design = screen.runs(names)
+            self.assertEqual(len(design), min(16, 2**n))
+            self.assertEqual(len({tuple(r.values()) for r in design}), len(design))
+            column = lambda *settings: [(-1) ** sum(not r[k] for k in settings) for r in design]
+            product = lambda a, b: sum(x * y for x, y in zip(a, b))
+            singles = [column(k) for k in names]
+            groups = screen.pairs(names)
+            self.assertEqual(sorted(p for g in groups for p in g), list(itertools.combinations(names, 2)))
+            # Each setting is high in half of the runs, and can be told from every other and from every pair
+            for i, a in enumerate(singles):
+                self.assertEqual(sum(a), 0)
+                self.assertFalse(any(product(a, b) for b in singles[:i]))
+                self.assertFalse(any(product(a, column(*p)) for g in groups for p in g))
+            # Pairs come out the same if they are in one group, and can be told apart if they aren't
+            for g, h in itertools.product(groups, groups):
+                for p, q in itertools.product(g, h):
+                    self.assertEqual(product(column(*p), column(*q)), len(design) if g == h else 0)
+            self.assertEqual(max(map(len, groups)), 1 if n <= 5 else n // 2)
+
+    def test_effect(self):
+        design = screen.runs("ab")
+        values = [10 + 4 * r["a"] + 2 * (r["a"] and r["b"]) for r in design]
+        self.assertEqual([screen.effect(design, k, values) for k in ("a", "b", "ab")], [5, 1, 1])
 
 
 class Stats(unittest.TestCase):

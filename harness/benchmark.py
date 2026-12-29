@@ -10,6 +10,8 @@ import tempfile
 import tomllib
 from dataclasses import dataclass, field
 
+from . import screen
+
 
 class Problem(Exception):
     """Something the user has to put right."""
@@ -28,22 +30,28 @@ class Pipeline:
     settings: dict = field(default_factory=dict)
     sweep: dict = field(default_factory=dict)
     perturb: dict = field(default_factory=dict)  # other values of settings, to try one at a time
+    screen: dict = field(default_factory=dict)  # a low and a high value of settings, to find those that matter together
     read_pairs: list = None  # instead of the benchmark's
 
 
     def combinations(self):
-        """The settings of each run on a sample: every combination of the sweep, or the
-        settings as they are and then with one at a time changed."""
+        """The settings of each run on a sample: every combination of the sweep, the settings
+        as they are and then with one at a time changed, or those of the screening design."""
         if self.perturb:
             return [self.settings] + [{**self.settings, k: v} for k, values in self.perturb.items() for v in values]
+        if self.screen:
+            return [{**self.settings, **{k: self.screen[k][high] for k, high in run.items()}} for run in screen.runs(list(self.screen))]
         return [{**self.settings, **dict(zip(self.sweep, values))} for values in itertools.product(*self.sweep.values())]
 
     def settings_text(self, settings):
-        """The settings of a run; of a pipeline with `perturb`, only what was changed."""
+        """The settings of a run; of a pipeline with `perturb`, only what was changed, and
+        with `screen`, only what is screened."""
         if self.perturb:
             settings = {k: v for k, v in settings.items() if k not in self.settings or v != self.settings[k]}
             if not settings:
                 return ", defaults"
+        if self.screen:
+            settings = {k: settings[k] for k in self.screen}
         return "".join(f", {k} {v}" for k, v in settings.items())
 
 
@@ -114,9 +122,16 @@ class Benchmark:
                 raise Problem(f"pipeline.{name}: " + "; ".join(
                     [f"unknown setting {u}" for u in sorted(unknown)] + [f"{m} is missing" for m in sorted(missing)]))
             self.pipelines[name] = Pipeline(name=name, **p)
+            used = [x for x in ("sweep", "perturb", "screen") if p.get(x)]
+            if len(used) > 1:
+                raise Problem(f"pipeline.{name}: use {' or '.join(used)}, not both")
+            if p.get("screen"):
+                if not 2 <= len(p["screen"]) <= screen.MOST:
+                    raise Problem(f"pipeline.{name}: screen takes 2 to {screen.MOST} settings, not {len(p['screen'])}")
+                for k, v in p["screen"].items():
+                    if not isinstance(v, list) or len(v) != 2 or v[0] == v[1]:
+                        raise Problem(f"pipeline.{name}: screen needs a low and a high value for {k}, such as [10, 40]")
             if p.get("perturb"):
-                if p.get("sweep"):
-                    raise Problem(f"pipeline.{name}: use sweep or perturb, not both")
                 for k, v in p["perturb"].items():
                     if k not in p.get("settings", {}):
                         raise Problem(f"pipeline.{name}: perturb has {k}, but settings doesn't have its usual value")

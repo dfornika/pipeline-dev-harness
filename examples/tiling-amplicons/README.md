@@ -80,6 +80,16 @@ on 5 samples with 30,000 and 100,000 read pairs (`fleur-settings` in `benchmark.
 reads on each strand: with 70, the forward strand has too few at 25336, so nothing is checked there. A `min_depth` of 40 does the same in ERR7377422.
 Five samples show which settings matter, not which values are best.
 
+**Which settings matter together?** Not run yet: `fleur-screen` in `benchmark.toml` has the same seven settings, each at the lower and the
+higher of those values, in a [screening design](https://dfornika.github.io/pipeline-dev-harness/benchmark/#settings-that-matter-together) of 16 runs. On the same 5 samples, all for development,
+and 30,000 and 100,000 read pairs, that is 160 runs:
+
+```bash
+harness run -p fleur-screen -s ERR7366704 -s ERR7369973 -s ERR7372622 -s ERR7377422 -s ERR7382633 -j 3
+```
+
+`harness plan` with the same samples shows which pairs of settings it can't tell apart.
+
 **What is left** are mixed positions on both strands. ERR7384309 has them across the genome, so it is probably a real mixture. The published
 genomes don't show those, so they count as extra here though they may be right. And one variant (G25273T) that 76% of the reads have is
 mixed for us, below our limit of 80%, but was called by COG-UK.
