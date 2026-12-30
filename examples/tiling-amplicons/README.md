@@ -80,15 +80,38 @@ on 5 samples with 30,000 and 100,000 read pairs (`fleur-settings` in `benchmark.
 reads on each strand: with 70, the forward strand has too few at 25336, so nothing is checked there. A `min_depth` of 40 does the same in ERR7377422.
 Five samples show which settings matter, not which values are best.
 
-**Which settings matter together?** Not run yet: `fleur-screen` in `benchmark.toml` has the same seven settings, each at the lower and the
-higher of those values, in a [screening design](https://dfornika.github.io/pipeline-dev-harness/benchmark/#settings-that-matter-together) of 16 runs. On the same 5 samples, all for development,
-and 30,000 and 100,000 read pairs, that is 160 runs:
+**Which settings matter together?** The same seven settings, each at the lower and the higher of those values, in a
+[screening design](https://dfornika.github.io/pipeline-dev-harness/benchmark/#settings-that-matter-together) of 16 runs, on the same 5 samples and numbers of reads
+(`fleur-screen` in `benchmark.toml`, 160 runs, 2026-12-29):
 
 ```bash
 harness run -p fleur-screen -s ERR7366704 -s ERR7369973 -s ERR7372622 -s ERR7377422 -s ERR7382633 -j 3
 ```
 
-`harness plan` with the same samples shows which pairs of settings it can't tell apart.
+- **`min_depth` and `primer_distance`** make each other worse at 30,000 pairs. Of the 244 known answers, this many are right, on average:
+
+    | | `primer_distance` 15 | `primer_distance` 70 |
+    |---|---|---|
+    | `min_depth` 10 | 234 | 232 |
+    | `min_depth` 40 | 208 | 190 |
+
+    With a `min_depth` of 10 a distance of 70 costs 2 answers, and with 40 it costs 18: it loses reads, which only matters where few are left over.
+- **`depth` and `min_frequency`** probably matter together at 100,000 pairs, though `depth` did nothing by itself. With a `min_frequency` of 0.1 there are 4 errors
+    on average with a `depth` of 100, and 7.75 with 400. With 0.3 there are 1.5 and 1.25.
+- **The check for both strands** hardly works with a `primer_distance` of 70, as before. With a `min_frequency` of 0.1 and 100,000 pairs there are 7.5 errors on average
+    without the check, 6 with it and a distance of 70, and 2.5 with it and a distance of 15.
+
+The first two pairs can't be told apart in this design, so which one is at work is a conclusion from what the settings do. At 30,000 pairs it is the share of the genome with enough reads that
+goes down, which `min_frequency` has no part in. At 100,000 it is the number of mixed positions. `min_mapping_quality` seems to
+matter too (1.25 fewer errors with 30), but that is what the third finding would look like in this design, and by itself it changed nothing.
+
+Two sweeps can settle the pairs, in 40 runs. They haven't been run:
+
+```bash
+harness run -p fleur-depth-distance -p fleur-depth-frequency -s ERR7366704 -s ERR7369973 -s ERR7372622 -s ERR7377422 -s ERR7382633 -j 3
+```
+
+The usual values (`min_depth` 20, `primer_distance` 35, `min_frequency` 0.2) are away from the corners where these matter.
 
 **What is left** are mixed positions on both strands. ERR7384309 has them across the genome, so it is probably a real mixture. The published
 genomes don't show those, so they count as extra here though they may be right. And one variant (G25273T) that 76% of the reads have is
